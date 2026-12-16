@@ -166,7 +166,9 @@ public final class CompanionParkourGameTest {
 		}
 
 		BlockPos start = helper.absolutePos(new BlockPos(0, 5, 4));
-		BlockPos goal = helper.absolutePos(new BlockPos(7, 5, 4));
+		// Goal sits on the far side at z=5: z=4 would hug the wall's z=3 end
+		// (0.7 blocks away, inside the hazard buffer) and be unroutable.
+		BlockPos goal = helper.absolutePos(new BlockPos(7, 5, 5));
 		List<ParkourPlanner.Step> openRoute = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
 		helper.assertTrue(openRoute != null,
 				Component.literal("an opening in the lava wall must stay routable"));
