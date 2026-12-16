@@ -32,15 +32,24 @@ public final class HazardScanner {
 	private static final int COLUMN_VOID = Integer.MAX_VALUE;
 	/** Deepest floor a parkour jump may land on, relative to the current floor. */
 	private static final int MAX_LANDING_DROP = 3;
-	private static final int MAX_LANDING_RISE = 1;
+	public static final int MAX_LANDING_RISE = 1;
 	/** Maximum number of dangerous blocks (gap length) the companion may jump across. */
 	private static final int MAX_GAP = 3;
 	/** How far ahead, in blocks, gap detection looks. */
 	private static final int GAP_SCAN_DEPTH = 4;
 	/** Floor scan depth below the feet level (allows drops of up to {@link #MAX_LANDING_DROP}). */
 	private static final int FLOOR_SCAN_DEPTH = 4;
-	/** Horizontal buffer (blocks) kept around lava, fire, cactus and magma. */
+	/** Horizontal buffer (blocks) kept around lava, fire, cactus and magma for all pathing. */
 	public static final double HAZARD_CLEARANCE = 1.2;
+	/**
+	 * Active guardrail push threshold: only inside this range (contact /
+	 * clipping distance) does the locomotion layer shove the companion away
+	 * from a hazard. Wider than this the push is off so bordered corridors
+	 * do not lock the companion between cancelling impulses.
+	 */
+	public static final double GUARDRAIL_PUSH_DISTANCE = 0.65;
+	/** Lateral nudge applied when centre-aligning inside a hazard corridor. */
+	public static final double CORRIDOR_CENTERING_NUDGE = 0.08;
 
 	private static final double[][] ESCAPE_DIRS = {
 			{1.0, 0.0},
@@ -132,9 +141,11 @@ public final class HazardScanner {
 
 	/**
 	 * Outward push (horizontal, magnitude ≤ 0.25) that shoves the companion back
-	 * out of a hazard buffer it has entered — the universal guardrail that keeps
-	 * ANY goal (stroll, combat, scripted) from sliding into lava or cactus.
-	 * Returns {@link Vec3#ZERO} when the position is clear.
+	 * out of the contact range ({@link #GUARDRAIL_PUSH_DISTANCE}) of a hazard —
+	 * the universal guardrail that keeps ANY goal (stroll, combat, scripted)
+	 * from clipping into lava or cactus. Returns {@link Vec3#ZERO} when the
+	 * position is outside the contact range or the pushes cancel out (as they
+	 * do in the middle of a corridor).
 	 */
 	public static Vec3 hazardRepulsion(Level level, BlockPos pos) {
 		double px = pos.getX() + 0.5;
@@ -153,7 +164,7 @@ public final class HazardScanner {
 					double distX = px - closestX;
 					double distZ = pz - closestZ;
 					double distance = Math.hypot(distX, distZ);
-					if (distance >= HAZARD_CLEARANCE) {
+					if (distance >= GUARDRAIL_PUSH_DISTANCE) {
 						continue;
 					}
 					if (distance < 1.0E-4) {
@@ -161,7 +172,7 @@ public final class HazardScanner {
 						pushX += 1.0;
 						continue;
 					}
-					double strength = (HAZARD_CLEARANCE - distance) / HAZARD_CLEARANCE;
+					double strength = (GUARDRAIL_PUSH_DISTANCE - distance) / GUARDRAIL_PUSH_DISTANCE;
 					pushX += distX / distance * strength;
 					pushZ += distZ / distance * strength;
 				}
@@ -173,6 +184,45 @@ public final class HazardScanner {
 		}
 		double scale = Math.min(0.25, magnitude) / magnitude;
 		return new Vec3(pushX * scale, 0.0, pushZ * scale);
+	}
+
+	/**
+	 * True when the companion stands in a one-block-wide safe corridor: hazard
+	 * blocks directly on BOTH opposite sides (east/west or north/south) at
+	 * body or floor level while the column itself stays safe. Inside such a
+	 * corridor the guardrail must centre instead of push, otherwise the two
+	 * opposing impulses cancel and stall the companion.
+	 */
+	public static boolean isHazardCorridor(Level level, BlockPos feet) {
+		boolean west = sideHasHazard(level, feet, -1, 0);
+		boolean east = sideHasHazard(level, feet, 1, 0);
+		boolean north = sideHasHazard(level, feet, 0, -1);
+		boolean south = sideHasHazard(level, feet, 0, 1);
+		return (west && east) || (north && south);
+	}
+
+	private static boolean sideHasHazard(Level level, BlockPos feet, int dx, int dz) {
+		return isBufferedHazardBlock(level.getBlockState(feet.offset(dx, 0, dz)))
+				|| isBufferedHazardBlock(level.getBlockState(feet.below().offset(dx, 0, dz)));
+	}
+
+	/**
+	 * Centre-aligning nudge for hazard corridors: pulls the companion toward
+	 * the exact block centre ({@code x + 0.5, z + 0.5}) with a small bounded
+	 * impulse. Returns {@link Vec3#ZERO} when not in a corridor — in that case
+	 * the caller falls back to the contact-range {@link #hazardRepulsion}.
+	 */
+	public static Vec3 corridorCenterNudge(Level level, double entityX, double entityZ, BlockPos feet) {
+		if (!isHazardCorridor(level, feet)) {
+			return Vec3.ZERO;
+		}
+		double nudgeX = clamp(feet.getX() + 0.5 - entityX, -CORRIDOR_CENTERING_NUDGE, CORRIDOR_CENTERING_NUDGE);
+		double nudgeZ = clamp(feet.getZ() + 0.5 - entityZ, -CORRIDOR_CENTERING_NUDGE, CORRIDOR_CENTERING_NUDGE);
+		return new Vec3(nudgeX, 0.0, nudgeZ);
+	}
+
+	private static double clamp(double value, double min, double max) {
+		return Math.max(min, Math.min(max, value));
 	}
 
 	/** True when the block at {@code pos} is passable air/fluid and not hazardous. */
@@ -313,9 +363,15 @@ public final class HazardScanner {
 			return GapResult.NONE;
 		}
 
+		// Advance probes Chebyshev-wise so diagonal headings step one block at
+		// a time instead of rounding two identical (1,1) probes (or skipping).
+		double scale = 1.0 / Math.max(Math.abs(hx), Math.abs(hz));
+		double sx = hx * scale;
+		double sz = hz * scale;
+
 		int gap = 0;
 		for (int i = 1; i <= GAP_SCAN_DEPTH; i++) {
-			BlockPos probe = feet.offset((int) Math.round(hx * i), 0, (int) Math.round(hz * i));
+			BlockPos probe = feet.offset((int) Math.round(sx * i), 0, (int) Math.round(sz * i));
 			if (columnHasWater(level, probe, feet.getY())) {
 				if (gap == 0) {
 					// Water right ahead: just walk (or swim) in, no jump needed.
@@ -339,6 +395,18 @@ public final class HazardScanner {
 				continue;
 			}
 			if (gap == 0) {
+				if (i == 1 && floorY - currentFloorY == MAX_LANDING_RISE) {
+					// Step-up: an adjacent ledge exactly one block higher — hop
+					// onto it (0.46 impulse clears the face) instead of walking
+					// around the obstacle.
+					BlockPos landing = new BlockPos(probe.getX(), floorY, probe.getZ());
+					boolean clearance = isPassable(level, landing.above())
+							&& isPassable(level, landing.above().above())
+							&& !isWithinHazardBuffer(level, probe);
+					if (clearance) {
+						return new GapResult(true, landing, 0);
+					}
+				}
 				// Clear, walkable ground straight ahead: nothing to jump.
 				return GapResult.NONE;
 			}

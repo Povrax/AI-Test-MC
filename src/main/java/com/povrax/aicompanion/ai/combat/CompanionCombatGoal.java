@@ -4,6 +4,7 @@ import java.util.EnumSet;
 import java.util.Locale;
 
 import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
+import com.povrax.aicompanion.ai.locomotion.CompanionSpeeds;
 import com.povrax.aicompanion.ai.locomotion.HazardScanner;
 import com.povrax.aicompanion.entity.CompanionEntity;
 
@@ -32,10 +33,10 @@ import net.minecraft.world.phys.Vec3;
  * </ul>
  */
 public class CompanionCombatGoal extends Goal {
-	/** Vanilla player speed caps — combat never exceeds walk 1.0 / sprint 1.3. */
-	public static final double APPROACH_SPEED = 1.3;
-	public static final double RING_SPEED = 1.0;
-	public static final double FLEE_SPEED = 1.3;
+	/** Combat speeds stay inside the calibrated vanilla-player envelope. */
+	public static final double APPROACH_SPEED = CompanionSpeeds.SPRINT_NAV;
+	public static final double RING_SPEED = CompanionSpeeds.WALK_NAV;
+	public static final double FLEE_SPEED = CompanionSpeeds.SPRINT_NAV;
 	private static final double KITE_RING_DISTANCE = 3.8;
 	private static final double[] KITE_ANGLES = {0.0, 45.0, -45.0, 90.0, -90.0};
 	private static final int ATTACK_COOLDOWN_TICKS = 20;
@@ -98,7 +99,7 @@ public class CompanionCombatGoal extends Goal {
 	public void stop() {
 		this.companion.setAggressive(false);
 		this.companion.getNavigation().stop();
-		this.companion.setSprinting(false);
+		CompanionSpeeds.setSprinting(this.companion, false);
 		this.getTracker().record(this.companion.tickCount, "combat", "disengaged");
 	}
 
@@ -157,17 +158,17 @@ public class CompanionCombatGoal extends Goal {
 			case ATTACK -> this.tickAttack(target, distance, tracker, tick);
 			case APPROACH -> {
 				tracker.setSpeedMode("sprint");
-				this.companion.setSprinting(true);
+				CompanionSpeeds.setSprinting(this.companion, true);
 				this.moveToTarget(target, APPROACH_SPEED);
 			}
 			case KITE -> {
 				tracker.setSpeedMode("walk");
-				this.companion.setSprinting(false);
+				CompanionSpeeds.setSprinting(this.companion, false);
 				this.tickRing(target, distance, tracker, tick, true);
 			}
 			case STRAFE -> {
 				tracker.setSpeedMode("walk");
-				this.companion.setSprinting(false);
+				CompanionSpeeds.setSprinting(this.companion, false);
 				this.tickRing(target, distance, tracker, tick, false);
 			}
 			default -> {
@@ -182,7 +183,7 @@ public class CompanionCombatGoal extends Goal {
 
 	private void tickAttack(LivingEntity target, double distance, CompanionDebugTracker tracker, int tick) {
 		tracker.setSpeedMode("walk");
-		this.companion.setSprinting(false);
+		CompanionSpeeds.setSprinting(this.companion, false);
 		if (distance <= CombatTactics.ATTACK_RANGE && this.companion.getSensing().hasLineOfSight(target)) {
 			this.companion.swingForAttack(InteractionHand.MAIN_HAND);
 			this.companion.doHurtTarget(getServerLevel(this.companion), target);
@@ -268,7 +269,7 @@ public class CompanionCombatGoal extends Goal {
 
 	private void tickFlee(LivingEntity target, CompanionDebugTracker tracker, int tick) {
 		tracker.setSpeedMode("sprint");
-		this.companion.setSprinting(true);
+		CompanionSpeeds.setSprinting(this.companion, true);
 
 		boolean needsPath = this.fleeRepathCooldown <= 0 || this.companion.getNavigation().isDone();
 		if (needsPath) {

@@ -3,6 +3,7 @@ package com.povrax.aicompanion.ai.cookie;
 import java.util.EnumSet;
 
 import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
+import com.povrax.aicompanion.ai.locomotion.CompanionSpeeds;
 import com.povrax.aicompanion.ai.locomotion.ParkourDriver;
 import com.povrax.aicompanion.entity.CompanionEntity;
 
@@ -18,8 +19,8 @@ import net.minecraft.world.phys.Vec3;
  * {@link ParkourDriver} parkour planner, mirroring {@code CompanionFollowGoal}.
  */
 public final class CookieFetchGoal extends Goal {
-	private static final double WALK_SPEED = 1.0;
-	private static final double SPRINT_SPEED = 1.3;
+	private static final double WALK_SPEED = CompanionSpeeds.WALK_NAV;
+	private static final double SPRINT_SPEED = CompanionSpeeds.SPRINT_NAV;
 	private static final double REACHED_DISTANCE = 1.5;
 
 	private final CompanionEntity companion;
@@ -86,7 +87,7 @@ public final class CookieFetchGoal extends Goal {
 
 		boolean sprinting = distance > 6.0;
 		double speed = sprinting ? SPRINT_SPEED : WALK_SPEED;
-		this.companion.setSprinting(sprinting);
+		CompanionSpeeds.setSprinting(this.companion, sprinting);
 		this.tracker.setSpeedMode(sprinting ? "sprint" : "walk");
 
 		if (--this.timeToRecalcPath <= 0) {

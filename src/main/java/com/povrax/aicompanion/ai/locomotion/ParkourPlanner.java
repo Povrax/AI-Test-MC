@@ -131,9 +131,11 @@ public final class ParkourPlanner {
 	}
 
 	private static List<Edge> edges(Level level, BlockPos from, BlockPos goal, int radius) {
-		List<Edge> result = new ArrayList<>(24);
+		List<Edge> result = new ArrayList<>(32);
 
-		// Walk edges: 8 neighbours, step up at most +1, drop at most 3.
+		// Walk edges: 8 neighbours, flat or down only (drops ≤ 3 come from the
+		// floor-scan depth). Step-ups of +1 are physically impossible to walk
+		// (step height 0.6), so they become jump edges below instead.
 		for (int dx = -1; dx <= 1; dx++) {
 			for (int dz = -1; dz <= 1; dz++) {
 				if (dx == 0 && dz == 0) {
@@ -145,6 +147,10 @@ public final class ParkourPlanner {
 					continue;
 				}
 				BlockPos node = new BlockPos(column.getX(), floorY + 1, column.getZ());
+				if (node.getY() > from.getY()) {
+					// Step-up: handled by the offset-1 jump edge.
+					continue;
+				}
 				if (!inBounds(node, goal, radius) || !isWalkableNode(level, node)) {
 					continue;
 				}
@@ -153,43 +159,57 @@ public final class ParkourPlanner {
 			}
 		}
 
-		// Jump edges: landings2–4 blocks away (1–3 block gaps), gain ≤ +1.
-		for (int dx = -1; dx <= 1; dx++) {
-			for (int dz = -1; dz <= 1; dz++) {
-				if (dx == 0 && dz == 0) {
+		// Jump edges: landings up to 4 blocks away in ANY direction — including
+		// non-square diagonals like (+2, +1) between floating islands. The
+		// bounding rectangle between start and landing must be floorless so the
+		// jump never skips a walkable shortcut. Gains are capped at +1; drops
+		// come from the floor-scan depth (≤ 3).
+		for (int offsetX = 0; offsetX <= MAX_JUMP_OFFSET; offsetX++) {
+			for (int offsetZ = 0; offsetZ <= MAX_JUMP_OFFSET; offsetZ++) {
+				if (offsetX == 0 && offsetZ == 0) {
 					continue;
 				}
-				for (int offset = 2; offset <= MAX_JUMP_OFFSET; offset++) {
-					boolean gap = true;
-					for (int step = 1; step < offset && gap; step++) {
-						BlockPos mid = from.offset(dx * step, 0, dz * step);
-						if (findSafeFloor(level, mid, from.getY()) != null) {
-							// Walkable column in between: walking chains reach it instead.
-							gap = false;
-						}
-					}
-					if (!gap) {
-						break;
-					}
-					BlockPos column = from.offset(dx * offset, 0, dz * offset);
-					Integer floorY = findSafeFloor(level, column, from.getY());
-					if (floorY == null) {
-						continue;
-					}
-					BlockPos landing = new BlockPos(column.getX(), floorY + 1, column.getZ());
-					if (landing.getY() - from.getY() > 1) {
-						continue;
-					}
-					if (!inBounds(landing, goal, radius) || !isWalkableNode(level, landing)) {
-						continue;
-					}
-					double cost = 3.0 + (offset - 1) * 0.4 + Math.abs(landing.getY() - from.getY()) * 0.5;
-					result.add(new Edge(landing, cost, true));
-					break; // Nearest valid landing per direction.
+				int span = Math.max(offsetX, offsetZ);
+				BlockPos column = from.offset(offsetX, 0, offsetZ);
+				Integer floorY = findSafeFloor(level, column, from.getY());
+				if (floorY == null) {
+					continue;
 				}
+				BlockPos landing = new BlockPos(column.getX(), floorY + 1, column.getZ());
+				int gain = landing.getY() - from.getY();
+				if (gain > MAX_LANDING_RISE) {
+					continue;
+				}
+				if (span == 1 && gain != MAX_LANDING_RISE) {
+					// Adjacent columns that are flat or lower are walk edges.
+					continue;
+				}
+				if (!rectangleIsFloorless(level, from, offsetX, offsetZ)) {
+					continue;
+				}
+				if (!inBounds(landing, goal, radius) || !isWalkableNode(level, landing)) {
+					continue;
+				}
+				double cost = 3.0 + (span - 1) * 0.4 + Math.abs(gain) * 0.5;
+				result.add(new Edge(landing, cost, true));
 			}
 		}
 		return result;
+	}
+
+	/** True when every cell strictly between {@code from} and the landing lacks a safe floor. */
+	private static boolean rectangleIsFloorless(Level level, BlockPos from, int offsetX, int offsetZ) {
+		for (int sx = 0; sx <= offsetX; sx++) {
+			for (int sz = 0; sz <= offsetZ; sz++) {
+				if ((sx == 0 && sz == 0) || (sx == offsetX && sz == offsetZ)) {
+					continue;
+				}
+				if (findSafeFloor(level, from.offset(sx, 0, sz), from.getY()) != null) {
+					return false;
+				}
+			}
+		}
+		return true;
 	}
 
 	/**

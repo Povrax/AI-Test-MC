@@ -94,7 +94,10 @@ public final class ParkourDriver {
 		double horizontal = Math.hypot(centre.x - self.x, centre.z - self.z);
 		double vertical = centre.y - self.y;
 
-		if (horizontal <= ARRIVE_DISTANCE && Math.abs(vertical) <= ARRIVE_VERTICAL) {
+		if (horizontal <= ARRIVE_DISTANCE && vertical <= 0.5 && vertical >= -ARRIVE_VERTICAL) {
+			// The upper bound of 0.5 matters: a +1 step-up node one block above
+			// must NOT count as arrived while the companion still stands below
+			// it — it has to jump first.
 			route.advance(tick);
 			tracker.record(tick, "parkour",
 					"step " + route.getIndex() + "/" + route.size() + " reached");

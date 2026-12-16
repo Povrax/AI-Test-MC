@@ -3,6 +3,7 @@ package com.povrax.aicompanion.ai.follow;
 import java.util.EnumSet;
 
 import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
+import com.povrax.aicompanion.ai.locomotion.CompanionSpeeds;
 import com.povrax.aicompanion.ai.locomotion.ParkourDriver;
 import com.povrax.aicompanion.entity.CompanionEntity;
 
@@ -26,9 +27,9 @@ import org.jspecify.annotations.Nullable;
  * </ul>
  */
 public class CompanionFollowGoal extends Goal {
-	public static final double WALK_SPEED = 1.0;
-	/** Vanilla player sprint speed cap — the companion never exceeds it. */
-	public static final double SPRINT_SPEED = 1.3;
+	public static final double WALK_SPEED = CompanionSpeeds.WALK_NAV;
+	/** Calibrated sprint modifier — matches the vanilla player sprint (~5.6 m/s). */
+	public static final double SPRINT_SPEED = CompanionSpeeds.SPRINT_NAV;
 	private static final double SPRINT_START_DISTANCE = 6.0;
 	private static final double WALK_DISTANCE = 4.0;
 
@@ -97,7 +98,7 @@ public class CompanionFollowGoal extends Goal {
 		this.owner = null;
 		this.navigation.stop();
 		this.companion.setPathfindingMalus(PathType.WATER, this.oldWaterCost);
-		this.companion.setSprinting(false);
+		CompanionSpeeds.setSprinting(this.companion, false);
 		this.companion.getDebugTracker().setSpeedMode("idle");
 	}
 
@@ -121,7 +122,7 @@ public class CompanionFollowGoal extends Goal {
 			double routeDistance = this.companion.distanceTo(owner);
 			this.sprinting = this.sprinting ? routeDistance > WALK_DISTANCE : routeDistance > SPRINT_START_DISTANCE;
 			double routeSpeed = this.sprinting ? SPRINT_SPEED : WALK_SPEED;
-			this.companion.setSprinting(this.sprinting);
+			CompanionSpeeds.setSprinting(this.companion, this.sprinting);
 			tracker.setSpeedMode(this.sprinting ? "sprint" : "walk");
 			tracker.setPhase("follow/parkour", owner.getX(), owner.getY(), owner.getZ());
 
@@ -142,13 +143,20 @@ public class CompanionFollowGoal extends Goal {
 			// Speeds are capped to vanilla player physics (walk 1.0, sprint 1.3).
 			this.sprinting = this.sprinting ? distance > WALK_DISTANCE : distance > SPRINT_START_DISTANCE;
 			double speed = this.sprinting ? SPRINT_SPEED : WALK_SPEED;
-			this.companion.setSprinting(this.sprinting);
+			CompanionSpeeds.setSprinting(this.companion, this.sprinting);
 			tracker.setSpeedMode(this.sprinting ? "sprint" : "walk");
 			tracker.setPhase(this.sprinting ? "follow/sprint" : "follow/walk",
 					owner.getX(), owner.getY(), owner.getZ());
 
-			if (!this.navigation.moveTo(owner, speed)) {
-				// Vanilla pathing failed: hand the destination to the parkour planner.
+			boolean moved = this.navigation.moveTo(owner, speed);
+			// Cliff case: the owner sits more than three blocks below and vanilla
+			// navigation stopped at the edge — search step-down ledges (<= 3 per
+			// drop) with the parkour planner instead of freezing up top.
+			boolean ownerFarBelow = owner.getY() < this.companion.getY() - 3.0
+					&& this.companion.distanceTo(owner) > this.stopDistance * 2.0;
+			if (!moved || (ownerFarBelow && this.navigation.isDone())) {
+				// Vanilla pathing failed (or dead-ended at a cliff): hand the
+				// destination to the parkour planner.
 				ParkourDriver.Result result = ParkourDriver.execute(this.companion, owner.blockPosition(),
 						speed, tracker);
 				if (result == ParkourDriver.Result.FAILED) {

@@ -5,6 +5,8 @@ import java.util.List;
 import com.povrax.aicompanion.ai.combat.CompanionCombatGoal;
 import com.povrax.aicompanion.ai.cookie.TestCookie;
 import com.povrax.aicompanion.ai.follow.CompanionFollowGoal;
+import com.povrax.aicompanion.ai.follow.CompanionTemptGoal;
+import com.povrax.aicompanion.ai.locomotion.CompanionSpeeds;
 import com.povrax.aicompanion.ai.locomotion.HazardScanner;
 import com.povrax.aicompanion.ai.locomotion.ParkourPlanner;
 import com.povrax.aicompanion.ai.locomotion.WaterAssist;
@@ -288,19 +290,242 @@ public final class CompanionParkourGameTest {
 	// Vanilla speed caps
 	// ------------------------------------------------------------------
 
+	// ------------------------------------------------------------------
+	// Phase-1 fixes: corridor guardrail, null-safe cookie, step-ups,
+	// diagonal jumps, cliff descent, calibrated sprint
+	// ------------------------------------------------------------------
+
+	@GameTest(maxTicks = 60)
+	public void hazardCorridorCentersInsteadOfPushing(GameTestHelper helper) {
+		// One-block-wide stone lane at z=4 with lava on BOTH sides (z=3, z=5).
+		clearArea(helper, 0, 5, 2, 6);
+		for (int x = 0; x <= 5; x++) {
+			helper.setBlock(new BlockPos(x, 0, 4), Blocks.STONE);
+			helper.setBlock(new BlockPos(x, 0, 3), Blocks.LAVA);
+			helper.setBlock(new BlockPos(x, 1, 3), Blocks.LAVA);
+			helper.setBlock(new BlockPos(x, 0, 5), Blocks.LAVA);
+			helper.setBlock(new BlockPos(x, 1, 5), Blocks.LAVA);
+		}
+
+		BlockPos corridorFeet = helper.absolutePos(new BlockPos(2, 1, 4));
+		helper.assertTrue(HazardScanner.isHazardCorridor(helper.getLevel(), corridorFeet),
+				Component.literal("lava on both sides must classify as a hazard corridor"));
+
+		// Off-centre in x: the nudge pulls toward the exact block centre (x+0.5).
+		Vec3 nudge = HazardScanner.corridorCenterNudge(helper.getLevel(),
+				corridorFeet.getX() + 0.3, corridorFeet.getZ() + 0.5, corridorFeet);
+		helper.assertTrue(nudge.x > 0.0,
+				Component.literal("centre align must pull toward x+0.5, got " + nudge));
+		helper.assertTrue(Math.abs(nudge.z) < 1.0E-6,
+				Component.literal("already centred in z — no lateral component, got " + nudge));
+
+		// In the middle of the corridor the opposing hazard pushes cancel, so
+		// the guardrail never stalls forward movement.
+		helper.assertTrue(HazardScanner.hazardRepulsion(helper.getLevel(), corridorFeet).lengthSqr() < 1.0E-6,
+				Component.literal("opposing corridor pushes must cancel at the centre"));
+
+		// Contact-range threshold: a single lava wall one block away is silent…
+		clearArea(helper, 0, 5, 7, 7);
+		for (int x = 0; x <= 4; x++) {
+			helper.setBlock(new BlockPos(x, 0, 7), Blocks.STONE);
+		}
+		helper.setBlock(new BlockPos(5, 0, 7), Blocks.LAVA);
+		helper.setBlock(new BlockPos(5, 1, 7), Blocks.LAVA);
+		BlockPos awayFromWall = helper.absolutePos(new BlockPos(3, 1, 7));
+		helper.assertTrue(HazardScanner.hazardRepulsion(helper.getLevel(), awayFromWall).lengthSqr() < 1.0E-8,
+				Component.literal("no push outside the0.65 contact range"));
+		BlockPos touchingWall = helper.absolutePos(new BlockPos(4, 1, 7));
+		Vec3 push = HazardScanner.hazardRepulsion(helper.getLevel(), touchingWall);
+		helper.assertTrue(push.lengthSqr() > 1.0E-8 && push.x < 0.0,
+				Component.literal("contact range must push away from the lava (-x), got " + push));
+		helper.succeed();
+	}
+
+	@GameTest(maxTicks = 60)
+	public void testCookieDetectionIsNullSafe(GameTestHelper helper) {
+		helper.assertTrue(!TestCookie.isTestCookie(null),
+				Component.literal("a null stack must never be a test cookie — and must not throw"));
+		helper.assertTrue(!TestCookie.isTestCookie(ItemStack.EMPTY),
+				Component.literal("an empty stack is not a test cookie"));
+		ItemEntity broken = helper.spawn(EntityTypes.ITEM, new BlockPos(5, 1, 4));
+		broken.setItem(ItemStack.EMPTY);
+		helper.assertTrue(TestCookie.findNearby(helper.getLevel(), helper.absolutePos(new BlockPos(4, 1, 4)), 32) == null,
+				Component.literal("an item entity with an empty stack must be skipped without an NPE"));
+		broken.discard();
+		helper.succeed();
+	}
+
+	@GameTest(maxTicks = 60)
+	public void stepUpJumpOntoHigherLedge(GameTestHelper helper) {
+		// Floor at y=0 (feet y=1) with a ledge one block higher at x=2..3.
+		clearArea(helper, 0, 4, 3, 5);
+		helper.setBlock(new BlockPos(0, 0, 4), Blocks.STONE);
+		helper.setBlock(new BlockPos(1, 0, 4), Blocks.STONE);
+		helper.setBlock(new BlockPos(2, 1, 4), Blocks.STONE);
+		helper.setBlock(new BlockPos(3, 1, 4), Blocks.STONE);
+
+		// scanGap asks for a +1 step-up hop (gap length zero — no void columns).
+		BlockPos feet = helper.absolutePos(new BlockPos(1, 1, 4));
+		HazardScanner.GapResult gap = HazardScanner.scanGap(helper.getLevel(), feet, new Vec3(1.0, 0.0, 0.0));
+		helper.assertTrue(gap.jump(),
+				Component.literal("an adjacent +1 ledge should request a step-up jump, got " + gap));
+		helper.assertTrue(gap.gapLength() == 0,
+				Component.literal("a step-up spans no gap columns, got " + gap.gapLength()));
+		helper.assertTrue(gap.landing().getY() == helper.absolutePos(new BlockPos(2, 1, 4)).getY(),
+				Component.literal("the landing is the ledge floor, got " + gap.landing()));
+
+		// Planner: the +1 step-up becomes a jump edge, never an unwalkable walk edge.
+		List<ParkourPlanner.Step> steps = ParkourPlanner.plan(helper.getLevel(),
+				helper.absolutePos(new BlockPos(0, 1, 4)),
+				helper.absolutePos(new BlockPos(3, 2, 4)), 24);
+		helper.assertTrue(steps != null && !steps.isEmpty(),
+				Component.literal("planner should route onto the ledge"));
+		int jumps = 0;
+		for (ParkourPlanner.Step step : steps) {
+			if (step.jump()) {
+				jumps++;
+			}
+		}
+		helper.assertTrue(jumps == 1,
+				Component.literal("exactly one step-up jump expected, got " + jumps + " in " + steps));
+		helper.assertTrue(steps.get(steps.size() - 1).pos().equals(helper.absolutePos(new BlockPos(3, 2, 4))),
+				Component.literal("final step should be the ledge goal, got "
+						+ steps.get(steps.size() - 1).pos()));
+		helper.succeed();
+	}
+
+	@GameTest(maxTicks = 60)
+	public void diagonalJumpBetweenIslands(GameTestHelper helper) {
+		// Two floating islands offset diagonally: A at x0..1/z4..5, B at
+		// x3..4/z6..7 (both y=4). The only connection is the non-square
+		// diagonal jump (+2, +1) from A's corner to B's corner.
+		clearArea(helper, 0, 6, 0, 7);
+		for (int x = 0; x <= 1; x++) {
+			for (int z = 4; z <= 5; z++) {
+				helper.setBlock(new BlockPos(x, 4, z), Blocks.STONE);
+			}
+		}
+		for (int x = 3; x <= 4; x++) {
+			for (int z = 6; z <= 7; z++) {
+				helper.setBlock(new BlockPos(x, 4, z), Blocks.STONE);
+			}
+		}
+
+		BlockPos start = helper.absolutePos(new BlockPos(1, 5, 5));
+		BlockPos goal = helper.absolutePos(new BlockPos(3, 5, 6));
+		List<ParkourPlanner.Step> steps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
+		helper.assertTrue(steps != null && !steps.isEmpty(),
+				Component.literal("planner should connect the islands with a diagonal jump"));
+		helper.assertTrue(steps.size() == 1,
+				Component.literal("the direct diagonal jump should be the only step, got " + steps));
+		ParkourPlanner.Step jump = steps.get(0);
+		helper.assertTrue(jump.jump(), Component.literal("the island crossing must be a jump edge"));
+		int dx = jump.pos().getX() - start.getX();
+		int dz = jump.pos().getZ() - start.getZ();
+		helper.assertTrue(dx != 0 && dz != 0,
+				Component.literal("jump must be diagonal (both axes), got dx=" + dx + " dz=" + dz));
+		helper.assertTrue(jump.pos().equals(goal),
+				Component.literal("diagonal jump must land on the goal, got " + jump.pos()));
+		helper.succeed();
+	}
+
+	@GameTest(maxTicks = 60)
+	public void cliffDescentChainsThreeBlockDrops(GameTestHelper helper) {
+		// A cliff: plateau y=6 (x0..2), mid ledge y=3 (x3..5), bottom y=0
+		// (x6..7) — the owner waits seven blocks below at the bottom.
+		clearArea(helper, 0, 7, 2, 6);
+		for (int x = 0; x <= 2; x++) {
+			for (int z = 3; z <= 5; z++) {
+				helper.setBlock(new BlockPos(x, 6, z), Blocks.STONE);
+			}
+		}
+		for (int x = 3; x <= 5; x++) {
+			for (int z = 3; z <= 5; z++) {
+				helper.setBlock(new BlockPos(x, 3, z), Blocks.STONE);
+			}
+		}
+		for (int x = 6; x <= 7; x++) {
+			for (int z = 3; z <= 5; z++) {
+				helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+			}
+		}
+
+		BlockPos start = helper.absolutePos(new BlockPos(0, 7, 4));
+		BlockPos goal = helper.absolutePos(new BlockPos(7, 1, 4));
+		List<ParkourPlanner.Step> steps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
+		helper.assertTrue(steps != null && !steps.isEmpty(),
+				Component.literal("cliff descent must find step-down ledges"));
+		helper.assertTrue(steps.get(steps.size() - 1).pos().equals(goal),
+				Component.literal("descent must reach the owner, got "
+						+ steps.get(steps.size() - 1).pos()));
+
+		int previousY = start.getY();
+		boolean descended = false;
+		for (ParkourPlanner.Step step : steps) {
+			int drop = previousY - step.pos().getY();
+			helper.assertTrue(drop <= 3,
+					Component.literal("no step may drop more than3 blocks, got " + drop
+							+ " at " + step.pos().toShortString()));
+			if (step.pos().getY() < previousY) {
+				descended = true;
+			}
+			previousY = step.pos().getY();
+		}
+		helper.assertTrue(descended,
+				Component.literal("the route must actually descend toward the owner"));
+		helper.succeed();
+	}
+
+	@GameTest(maxTicks = 60)
+	public void sprintSpeedMatchesVanillaPlayer(GameTestHelper helper) {
+		// Wide flat stone lane (avoids narrow-path damping); a no-free-will
+		// companion is driven by navigation alone so nothing else interferes.
+		clearArea(helper, 0, 12, 0, 7);
+		for (int x = 0; x <= 12; x++) {
+			for (int z = 1; z <= 7; z++) {
+				helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+			}
+		}
+		CompanionEntity companion = helper.spawnWithNoFreeWill(ModEntities.COMPANION, new BlockPos(1, 1, 4));
+		CompanionSpeeds.setSprinting(companion, true);
+		helper.assertTrue(CompanionSpeeds.hasSprintModifier(companion),
+				Component.literal("sprinting must apply the1.25x attribute multiplier"));
+		companion.getNavigation().moveTo(12.5, 1.0, 4.5, CompanionSpeeds.SPRINT_NAV);
+
+		double[] sampleX = new double[1];
+		helper.runAfterDelay(20, () -> sampleX[0] = companion.getX());
+		helper.runAfterDelay(40, () -> {
+			// One full second (20 ticks) of steady-state travel.
+			double metresPerSecond = companion.getX() - sampleX[0];
+			helper.assertTrue(metresPerSecond >= 4.9 && metresPerSecond <= 6.3,
+					Component.literal("sprint must match the vanilla player's ~5.6 m/s, measured "
+							+ metresPerSecond));
+			helper.succeed();
+		});
+	}
+
 	@GameTest(maxTicks = 60)
 	public void speedCapsMatchVanillaPlayerPhysics(GameTestHelper helper) {
-		helper.assertTrue(CompanionFollowGoal.SPRINT_SPEED == 1.3,
-				Component.literal("follow sprint must cap at the vanilla1.3x, got "
-						+ CompanionFollowGoal.SPRINT_SPEED));
+		helper.assertTrue(CompanionSpeeds.VANILLA_PLAYER_SPRINT_MS == 5.6,
+				Component.literal("vanilla player sprint reference must be5.6 m/s"));
+		helper.assertTrue(CompanionSpeeds.SPRINT_ATTRIBUTE_MULTIPLIER == 1.25,
+				Component.literal("sprint attribute multiplier must be1.25x"));
+		helper.assertTrue(CompanionSpeeds.WALK_NAV == 1.0,
+				Component.literal("walk navigation must stay at the vanilla1.0x"));
+		helper.assertTrue(CompanionFollowGoal.SPRINT_SPEED == CompanionSpeeds.SPRINT_NAV,
+				Component.literal("follow sprint must use the calibrated modifier"));
 		helper.assertTrue(CompanionFollowGoal.WALK_SPEED == 1.0,
 				Component.literal("follow walk must stay at vanilla1.0x"));
-		helper.assertTrue(CompanionCombatGoal.APPROACH_SPEED <= CompanionFollowGoal.SPRINT_SPEED
-						&& CompanionCombatGoal.FLEE_SPEED <= CompanionFollowGoal.SPRINT_SPEED
-						&& CompanionCombatGoal.RING_SPEED <= CompanionFollowGoal.WALK_SPEED,
-				Component.literal("combat speeds must stay within the vanilla caps"));
+		helper.assertTrue(CompanionCombatGoal.APPROACH_SPEED <= CompanionSpeeds.SPRINT_NAV + 1.0E-9
+						&& CompanionCombatGoal.FLEE_SPEED <= CompanionSpeeds.SPRINT_NAV + 1.0E-9
+						&& CompanionCombatGoal.RING_SPEED <= CompanionSpeeds.WALK_NAV,
+				Component.literal("combat speeds must stay within the calibrated envelope"));
 		helper.assertTrue(HazardScanner.HAZARD_CLEARANCE == 1.2,
 				Component.literal("hazard clearance must be the hard1.2-block buffer"));
+		helper.assertTrue(HazardScanner.GUARDRAIL_PUSH_DISTANCE == 0.65,
+				Component.literal("active guardrail push must trigger only at0.65 contact range"));
+		helper.assertTrue(CompanionTemptGoal.DETECT_RANGE == 28.0,
+				Component.literal("hand-held food tempt range must be28 blocks"));
 		helper.succeed();
 	}
 }

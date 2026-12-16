@@ -9,6 +9,7 @@ import com.povrax.aicompanion.ai.combat.CompanionCombatGoal;
 import com.povrax.aicompanion.ai.cookie.CookieFetchGoal;
 import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
 import com.povrax.aicompanion.ai.follow.CompanionFollowGoal;
+import com.povrax.aicompanion.ai.follow.CompanionTemptGoal;
 import com.povrax.aicompanion.ai.locomotion.CompanionLocomotion;
 import com.povrax.aicompanion.ai.locomotion.ParkourRoute;
 import com.povrax.aicompanion.registry.ModEntities;
@@ -42,7 +43,6 @@ import net.minecraft.world.entity.ai.goal.target.OwnerHurtByTargetGoal;
 import net.minecraft.world.entity.ai.goal.target.OwnerHurtTargetGoal;
 import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal;
 import net.minecraft.world.entity.ai.goal.SitWhenOrderedToGoal;
-import net.minecraft.world.entity.ai.goal.TemptGoal;
 import net.minecraft.world.entity.ai.goal.WaterAvoidingRandomStrollGoal;
 import net.minecraft.world.entity.ai.goal.target.NearestAttackableTargetGoal;
 import net.minecraft.world.entity.animal.Animal;
@@ -166,8 +166,7 @@ public class CompanionEntity extends TamableAnimal {
 		this.goalSelector.addGoal(0, new FloatGoal(this));
 		this.goalSelector.addGoal(1, new SitWhenOrderedToGoal(this));
 		this.goalSelector.addGoal(2, new CookieFetchGoal(this, this.debugTracker));
-		this.goalSelector.addGoal(2, new TemptGoal(this, 1.1,
-				stack -> stack.is(Items.GOLDEN_APPLE) || stack.is(Items.COOKIE), false));
+		this.goalSelector.addGoal(2, new CompanionTemptGoal(this, this.debugTracker));
 		this.goalSelector.addGoal(3, new CompanionFollowGoal(this, 6.0F, 2.0F));
 		this.goalSelector.addGoal(4, new CompanionCombatGoal(this));
 		this.goalSelector.addGoal(6, new WaterAvoidingRandomStrollGoal(this, 1.0));

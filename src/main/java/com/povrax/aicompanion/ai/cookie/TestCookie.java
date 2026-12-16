@@ -1,5 +1,7 @@
 package com.povrax.aicompanion.ai.cookie;
 
+import org.jspecify.annotations.Nullable;
+
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -27,9 +29,16 @@ public final class TestCookie {
 		return stack;
 	}
 
-	/** True when the stack is a test cookie (cookie + glint override). */
-	public static boolean isTestCookie(ItemStack stack) {
-		return stack.is(Items.COOKIE) && Boolean.TRUE.equals(stack.get(DataComponents.ENCHANTMENT_GLINT_OVERRIDE));
+	/**
+	 * True when the stack is a test cookie (cookie + glint override).
+	 * Null-safe: dropped {@link ItemEntity}s can expose a null item stack
+	 * (empty or partially-synced entity data), which must never throw while
+	 * the fetch goal or the debug HUD inspects them.
+	 */
+	public static boolean isTestCookie(@Nullable ItemStack stack) {
+		return stack != null
+				&& stack.is(Items.COOKIE)
+				&& Boolean.TRUE.equals(stack.get(DataComponents.ENCHANTMENT_GLINT_OVERRIDE));
 	}
 
 	/** Nearest live test-cookie item within {@link #DETECTION_RADIUS} of {@code origin}, or null. */
@@ -38,7 +47,19 @@ public final class TestCookie {
 		double bestDistance = radius * radius;
 		for (ItemEntity item : level.getEntitiesOfClass(ItemEntity.class,
 				new net.minecraft.world.phys.AABB(origin).inflate(radius),
-				candidate -> candidate.isAlive() && isTestCookie(candidate.getItem()))) {
+				candidate -> {
+					if (!candidate.isAlive()) {
+						return false;
+					}
+					ItemStack stack;
+					try {
+						stack = candidate.getItem();
+					} catch (RuntimeException broken) {
+						// Corrupt/unsynced entity data: treat as "no cookie".
+						return false;
+					}
+					return isTestCookie(stack);
+				})) {
 			double distance = candidateDistanceSqr(origin, item);
 			if (distance <= bestDistance) {
 				bestDistance = distance;

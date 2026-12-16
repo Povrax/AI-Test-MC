@@ -29,7 +29,13 @@ import net.minecraft.world.phys.Vec3;
  * movement directly.
  */
 public final class CompanionLocomotion {
-	private static final double JUMP_FORWARD_SPEED = 0.32;
+	/**
+	 * Horizontal launch speed. Calibrated so a full arc (0.46 impulse, air
+	 * boost, landing brake) covers a three-block gap and lands on the target
+	 * block centre instead of falling short; also carries the +1 step-up hops
+	 * onto adjacent ledges.
+	 */
+	private static final double JUMP_FORWARD_SPEED = 0.34;
 	private static final double JUMP_POWER = 0.46;
 	private static final int AIR_BOOST_TICKS = 14;
 	private static final int JUMP_COOLDOWN_TICKS = 16;
@@ -161,12 +167,30 @@ public final class CompanionLocomotion {
 	}
 
 	/**
-	 * Universal hazard guardrail: when the companion stands inside the
-	 * {@link HazardScanner#HAZARD_CLEARANCE} buffer of lava/fire/cactus/magma,
-	 * a push vector shoves it back out — no matter which goal is driving.
+	 * Universal hazard guardrail with corridor awareness:
+	 *
+	 * <ul>
+	 *   <li>Inside a one-block-wide corridor between hazards the companion is
+	 *       centre-aligned to the exact block centre ({@code x+0.5, z+0.5})
+	 *       and left to move forward normally — opposing pushes would cancel
+	 *       and stall it;</li>
+	 *   <li>everywhere else a push fires only inside the contact range
+	 *       ({@link HazardScanner#GUARDRAIL_PUSH_DISTANCE}), so merely walking
+	 *       near a hazard never fights the movement goals.</li>
+	 * </ul>
 	 */
 	private void applyHazardGuardrail(CompanionEntity companion, CompanionDebugTracker tracker, int tick) {
-		Vec3 push = HazardScanner.hazardRepulsion(companion.level(), companion.blockPosition());
+		BlockPos feet = companion.blockPosition();
+		Vec3 nudge = HazardScanner.corridorCenterNudge(companion.level(),
+				companion.getX(), companion.getZ(), feet);
+		if (nudge.lengthSqr() > 1.0E-8) {
+			Vec3 motion = companion.getDeltaMovement();
+			companion.setDeltaMovement(motion.x + nudge.x, motion.y, motion.z + nudge.z);
+			companion.syncMotion();
+			tracker.record(tick, "path", "corridor centre align");
+			return;
+		}
+		Vec3 push = HazardScanner.hazardRepulsion(companion.level(), feet);
 		if (push.lengthSqr() < 1.0E-8) {
 			return;
 		}
