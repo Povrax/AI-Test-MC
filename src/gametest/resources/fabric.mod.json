@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "aicompanion-tests",
+  "name": "AI Companion Game Tests",
+  "version": "1.0.0",
+  "environment": "*",
+  "license": "CC0-1.0",
+  "entrypoints": {
+    "fabric-gametest": [
+      "com.povrax.aicompanion.gametest.CompanionGameTest"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "*",
+    "fabric-api": "*",
+    "aicompanion": "*"
+  }
+}

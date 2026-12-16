@@ -1,0 +1,411 @@
+package com.povrax.aicompanion.entity;
+
+import java.util.Optional;
+
+import org.jspecify.annotations.Nullable;
+
+import com.povrax.aicompanion.registry.ModEntities;
+
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.syncher.EntityDataAccessor;
+import net.minecraft.network.syncher.EntityDataSerializers;
+import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.sounds.SoundEvents;
+import net.minecraft.world.DifficultyInstance;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.entity.AgeableMob;
+import net.minecraft.world.entity.AnimationState;
+import net.minecraft.world.entity.EntityDimensions;
+import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.Pose;
+import net.minecraft.world.entity.SpawnGroupData;
+import net.minecraft.world.entity.TamableAnimal;
+import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.ai.goal.FloatGoal;
+import net.minecraft.world.entity.ai.goal.FollowOwnerGoal;
+import net.minecraft.world.entity.ai.goal.HurtByTargetGoal;
+import net.minecraft.world.entity.ai.goal.LookAtPlayerGoal;
+import net.minecraft.world.entity.ai.goal.MeleeAttackGoal;
+import net.minecraft.world.entity.ai.goal.OwnerHurtByTargetGoal;
+import net.minecraft.world.entity.ai.goal.OwnerHurtTargetGoal;
+import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal;
+import net.minecraft.world.entity.ai.goal.SitWhenOrderedToGoal;
+import net.minecraft.world.entity.ai.goal.TemptGoal;
+import net.minecraft.world.entity.ai.goal.WaterAvoidingRandomStrollGoal;
+import net.minecraft.world.entity.ai.goal.target.NearestAttackableTargetGoal;
+import net.minecraft.world.entity.animal.Animal;
+import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.ServerLevelAccessor;
+import net.minecraft.world.level.storage.ValueInput;
+import net.minecraft.world.level.storage.ValueOutput;
+
+/**
+ * The AI Companion: a friendly, tamable humanoid buddy that chats, emotes with
+ * procedural body language and follows its owner around.
+ */
+public class CompanionEntity extends TamableAnimal {
+	private static final EntityDataAccessor<Integer> DATA_PERSONALITY = SynchedEntityData.defineId(
+			CompanionEntity.class, EntityDataSerializers.INT);
+	private static final EntityDataAccessor<Integer> DATA_EMOTE = SynchedEntityData.defineId(
+			CompanionEntity.class, EntityDataSerializers.INT);
+	private static final EntityDataAccessor<Integer> DATA_EMOTE_TICKS = SynchedEntityData.defineId(
+			CompanionEntity.class, EntityDataSerializers.INT);
+	private static final EntityDataAccessor<Integer> DATA_EMOTE_SERIAL = SynchedEntityData.defineId(
+			CompanionEntity.class, EntityDataSerializers.INT);
+	private static final EntityDataAccessor<Optional<Component>> DATA_LAST_REPLY = SynchedEntityData.defineId(
+			CompanionEntity.class, EntityDataSerializers.OPTIONAL_COMPONENT);
+
+	/** Client-side animation state, restarted whenever {@link #getEmoteSerial()} changes. */
+	public final AnimationState emoteAnimationState = new AnimationState();
+
+	/** Last emote serial observed by the client-side animation state updater. */
+	private int seenEmoteSerial = -1;
+
+	public CompanionEntity(EntityType<? extends CompanionEntity> type, Level level) {
+		super(type, level);
+	}
+
+	public static AttributeSupplier.Builder createCompanionAttributes() {
+		return Animal.createAnimalAttributes()
+				.add(Attributes.MAX_HEALTH, 24.0)
+				.add(Attributes.MOVEMENT_SPEED, 0.3)
+				.add(Attributes.ATTACK_DAMAGE, 2.0)
+				.add(Attributes.FOLLOW_RANGE, 24.0)
+				.add(Attributes.STEP_HEIGHT, 0.6);
+	}
+
+	@Override
+	protected void registerGoals() {
+		this.goalSelector.addGoal(0, new FloatGoal(this));
+		this.goalSelector.addGoal(1, new SitWhenOrderedToGoal(this));
+		this.goalSelector.addGoal(2, new TemptGoal(this, 1.1,
+				stack -> stack.is(Items.GOLDEN_APPLE) || stack.is(Items.COOKIE), false));
+		this.goalSelector.addGoal(3, new FollowOwnerGoal(this, 1.0, 6.0F, 2.0F));
+		this.goalSelector.addGoal(4, new MeleeAttackGoal(this, 1.15, true));
+		this.goalSelector.addGoal(6, new WaterAvoidingRandomStrollGoal(this, 1.0));
+		this.goalSelector.addGoal(7, new LookAtPlayerGoal(this, Player.class, 8.0F));
+		this.goalSelector.addGoal(8, new RandomLookAroundGoal(this));
+
+		this.targetSelector.addGoal(1, new OwnerHurtByTargetGoal(this));
+		this.targetSelector.addGoal(2, new OwnerHurtTargetGoal(this));
+		this.targetSelector.addGoal(3, (new HurtByTargetGoal(this)).setAlertOthers());
+		this.targetSelector.addGoal(4, new NearestAttackableTargetGoal<>(this, Monster.class, true, true));
+	}
+
+	@Override
+	protected void defineSynchedData(SynchedEntityData.Builder builder) {
+		super.defineSynchedData(builder);
+		builder.define(DATA_PERSONALITY, 0);
+		builder.define(DATA_EMOTE, CompanionEmote.NONE.ordinal());
+		builder.define(DATA_EMOTE_TICKS, 0);
+		builder.define(DATA_EMOTE_SERIAL, 0);
+		builder.define(DATA_LAST_REPLY, Optional.empty());
+	}
+
+	// ------------------------------------------------------------------
+	// Personality
+	// ------------------------------------------------------------------
+
+	public CompanionPersonality getPersonality() {
+		return CompanionPersonality.byOrdinal(this.entityData.get(DATA_PERSONALITY));
+	}
+
+	public void setPersonality(CompanionPersonality personality) {
+		this.entityData.set(DATA_PERSONALITY, personality.ordinal());
+	}
+
+	// ------------------------------------------------------------------
+	// Emotes
+	// ------------------------------------------------------------------
+
+	public CompanionEmote getEmote() {
+		return CompanionEmote.byOrdinal(this.entityData.get(DATA_EMOTE));
+	}
+
+	/** Remaining emote time in ticks. */
+	public int getEmoteTicks() {
+		return this.entityData.get(DATA_EMOTE_TICKS);
+	}
+
+	public int getEmoteSerial() {
+		return this.entityData.get(DATA_EMOTE_SERIAL);
+	}
+
+	/** True while an emote (other than NONE) is currently playing. */
+	public boolean isEmoting() {
+		return this.getEmote() != CompanionEmote.NONE && this.getEmoteTicks() > 0;
+	}
+
+	/** Starts an emote. Called on the server; clients receive it through synched entity data. */
+	public void playEmote(CompanionEmote emote) {
+		if (emote == CompanionEmote.NONE) {
+			this.stopEmote();
+			return;
+		}
+		this.entityData.set(DATA_EMOTE, emote.ordinal());
+		this.entityData.set(DATA_EMOTE_TICKS, (int) Math.min(Integer.MAX_VALUE, emote.durationTicks));
+		this.entityData.set(DATA_EMOTE_SERIAL, this.getEmoteSerial() + 1);
+		this.applyEmotePose();
+	}
+
+	public void stopEmote() {
+		this.entityData.set(DATA_EMOTE, CompanionEmote.NONE.ordinal());
+		this.entityData.set(DATA_EMOTE_TICKS, 0);
+		this.applyEmotePose();
+	}
+
+	/** True when the companion should render in its seated pose. */
+	public boolean isSeated() {
+		return this.isOrderedToSit() || this.getPose() == Pose.SITTING;
+	}
+
+	/** Makes the entity's pose and hitbox match its current emote / sitting order. */
+	private void applyEmotePose() {
+		Pose target = Pose.STANDING;
+		if (this.isOrderedToSit()) {
+			target = Pose.SITTING;
+		} else if (this.isEmoting()) {
+			Pose pose = this.getEmote().pose;
+			target = pose == Pose.SLEEPING ? Pose.STANDING : pose;
+		}
+		if (this.getPose() != target) {
+			this.setPose(target);
+			this.refreshDimensions();
+		}
+	}
+
+	/**
+	 * Advances the client-side emote animation state. Called every client tick
+	 * from {@link #tick()}.
+	 */
+	public void updateEmoteAnimationState() {
+		int serial = this.getEmoteSerial();
+		if (serial != this.seenEmoteSerial) {
+			this.seenEmoteSerial = serial;
+			if (this.isEmoting()) {
+				this.emoteAnimationState.start(this.tickCount);
+			} else {
+				this.emoteAnimationState.stop();
+			}
+		}
+		if (!this.isEmoting() && this.emoteAnimationState.isStarted()) {
+			this.emoteAnimationState.stop();
+		}
+	}
+
+	// ------------------------------------------------------------------
+	// Chat reply mirror (so the HUD can show what the companion said)
+	// ------------------------------------------------------------------
+
+	public Optional<Component> getLastReply() {
+		return this.entityData.get(DATA_LAST_REPLY);
+	}
+
+	public void setLastReply(@Nullable Component reply) {
+		this.entityData.set(DATA_LAST_REPLY, Optional.ofNullable(reply));
+	}
+
+	// ------------------------------------------------------------------
+	// Dimensions / poses
+	// ------------------------------------------------------------------
+
+	@Override
+	protected EntityDimensions getDefaultDimensions(Pose pose) {
+		EntityDimensions base = this.getType().getDimensions().scale(this.getAgeScale());
+		if (pose == Pose.CROUCHING) {
+			return base.scale(1.0F, 0.72F).withEyeHeight(1.18F);
+		}
+		if (pose == Pose.SITTING) {
+			return base.scale(1.0F, 0.80F).withEyeHeight(1.30F);
+		}
+		return base;
+	}
+
+	@Override
+	public void tick() {
+		super.tick();
+
+		if (this.level().isClientSide()) {
+			this.updateEmoteAnimationState();
+			this.applyEmotePose();
+		} else {
+			int remaining = this.getEmoteTicks();
+			if (remaining > 0) {
+				this.entityData.set(DATA_EMOTE_TICKS, remaining - 1);
+				if (remaining - 1 == 0) {
+					this.stopEmote();
+				}
+			}
+			this.applyEmotePose();
+		}
+	}
+
+	// ------------------------------------------------------------------
+	// Taming / interaction
+	// ------------------------------------------------------------------
+
+	@Override
+	public boolean isFood(ItemStack stack) {
+		return stack.is(Items.GOLDEN_APPLE) || stack.is(Items.COOKIE);
+	}
+
+	@Override
+	public InteractionResult mobInteract(Player player, InteractionHand hand) {
+		ItemStack itemStack = player.getItemInHand(hand);
+		if (this.isTame()) {
+			if (this.isFood(itemStack) && this.getHealth() < this.getMaxHealth()) {
+				this.feed(player, hand, itemStack, 2.0F, 2.0F);
+				return InteractionResult.SUCCESS;
+			}
+
+			if (this.isFood(itemStack)) {
+				// Let Animal handle breeding/love behaviour for a healthy, tamed companion.
+				InteractionResult fedResult = super.mobInteract(player, hand);
+				if (fedResult.consumesAction()) {
+					return fedResult;
+				}
+			}
+
+			if (this.isOwnedBy(player)) {
+				this.setOrderedToSit(!this.isOrderedToSit());
+				this.jumping = false;
+				this.getNavigation().stop();
+				this.setTarget(null);
+				if (this.isOrderedToSit()) {
+					this.playEmote(CompanionEmote.SIT_DOWN);
+				} else {
+					this.stopEmote();
+				}
+				this.applyEmotePose();
+				return InteractionResult.SUCCESS.withoutItem();
+			}
+
+			if (!this.level().isClientSide()) {
+				this.playEmote(CompanionEmote.WAVE);
+			}
+			return InteractionResult.SUCCESS.withoutItem();
+		} else if (!this.level().isClientSide() && itemStack.is(Items.COOKIE)) {
+			itemStack.consume(1, player);
+			this.tryToTame(player);
+			return InteractionResult.SUCCESS_SERVER;
+		}
+
+		return super.mobInteract(player, hand);
+	}
+
+	private void tryToTame(Player player) {
+		if (this.random.nextInt(3) == 0) {
+			this.tame(player);
+			this.getNavigation().stop();
+			this.setTarget(null);
+			this.setOrderedToSit(true);
+			this.level().broadcastEntityEvent(this, (byte) 7);
+			this.playEmote(CompanionEmote.HAPPY);
+		} else {
+			this.level().broadcastEntityEvent(this, (byte) 6);
+		}
+	}
+
+	@Override
+	public boolean hurtServer(ServerLevel level, DamageSource source, float damage) {
+		boolean result = super.hurtServer(level, source, damage);
+		if (result && this.random.nextInt(4) == 0) {
+			this.playEmote(CompanionEmote.ANNOYED);
+		}
+		return result;
+	}
+
+	// ------------------------------------------------------------------
+	// Sounds
+	// ------------------------------------------------------------------
+
+	@Override
+	protected @Nullable SoundEvent getAmbientSound() {
+		return SoundEvents.VILLAGER_AMBIENT;
+	}
+
+	@Override
+	protected SoundEvent getHurtSound(DamageSource source) {
+		return SoundEvents.VILLAGER_HURT;
+	}
+
+	@Override
+	protected SoundEvent getDeathSound() {
+		return SoundEvents.VILLAGER_DEATH;
+	}
+
+	@Override
+	protected float getSoundVolume() {
+		return 0.8F;
+	}
+
+	// ------------------------------------------------------------------
+	// Spawning / breeding
+	// ------------------------------------------------------------------
+
+	@Override
+	public @Nullable SpawnGroupData finalizeSpawn(ServerLevelAccessor level, DifficultyInstance difficulty, EntitySpawnReason spawnReason, @Nullable SpawnGroupData spawnGroupData) {
+		CompanionPersonality personality = CompanionPersonality.byOrdinal(this.random.nextInt(CompanionPersonality.values().length));
+		this.setPersonality(personality);
+		if (this.random.nextBoolean()) {
+			this.playEmote(personality.favouriteEmote);
+		} else if (this.random.nextInt(3) == 0) {
+			this.playEmote(CompanionEmote.DANCE);
+		}
+		return super.finalizeSpawn(level, difficulty, spawnReason, spawnGroupData);
+	}
+
+	@Override
+	public @Nullable AgeableMob getBreedOffspring(ServerLevel level, AgeableMob partner) {
+		CompanionEntity child = ModEntities.COMPANION.create(level, EntitySpawnReason.BREEDING);
+		if (child != null) {
+			CompanionPersonality inherited = partner instanceof CompanionEntity other && this.random.nextBoolean()
+					? other.getPersonality()
+					: this.getPersonality();
+			child.setPersonality(inherited);
+		}
+		return child;
+	}
+
+	// ------------------------------------------------------------------
+	// Persistence
+	// ------------------------------------------------------------------
+
+	@Override
+	protected void addAdditionalSaveData(ValueOutput output) {
+		super.addAdditionalSaveData(output);
+		output.putString("Personality", this.getPersonality().key);
+		output.putString("Emote", this.getEmote().name());
+		output.putInt("EmoteTicks", this.getEmoteTicks());
+		output.putInt("EmoteSerial", this.getEmoteSerial());
+	}
+
+	@Override
+	protected void readAdditionalSaveData(ValueInput input) {
+		super.readAdditionalSaveData(input);
+		CompanionPersonality personality = CompanionPersonality.byName(input.getStringOr("Personality", "cheerful"));
+		this.setPersonality(personality == null ? CompanionPersonality.CHEERFUL : personality);
+		String emoteName = input.getStringOr("Emote", CompanionEmote.NONE.name());
+		CompanionEmote emote = CompanionEmote.NONE;
+		for (CompanionEmote candidate : CompanionEmote.values()) {
+			if (candidate.name().equals(emoteName)) {
+				emote = candidate;
+				break;
+			}
+		}
+		this.entityData.set(DATA_EMOTE, emote.ordinal());
+		this.entityData.set(DATA_EMOTE_TICKS, input.getIntOr("EmoteTicks", 0));
+		this.entityData.set(DATA_EMOTE_SERIAL, input.getIntOr("EmoteSerial", 0));
+		this.applyEmotePose();
+	}
+}

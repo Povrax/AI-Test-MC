@@ -1,28 +1,33 @@
 name: build
 on: [pull_request, push, workflow_dispatch]
 permissions:
-  contents: read
-  checks: write
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - name: probe check-run report
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/setup-java@v5
+        with:
+          java-version: '25'
+          distribution: 'microsoft'
+      - name: chmod gradlew
+        run: chmod +x ./gradlew
+      - name: build
+        run: ./gradlew build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: libs
+          path: build/libs/
+      - name: commit jars back to the branch
+        if: github.event_name == 'push'
         run: |
-          printf 'line1 hello\nline2 error: cannot find symbol XYZ\nline3\n' > /tmp/report.txt
-          python3 - <<'PY'
-          import json, os, subprocess
-          text = open('/tmp/report.txt').read()
-          payload = {
-            "name": "ci-report",
-            "head_sha": os.environ["GITHUB_SHA"],
-            "status": "completed",
-            "conclusion": "success",
-            "output": {"title": "report", "summary": "probe summary", "text": text},
-          }
-          r = subprocess.run(["gh","api","-X","POST",f"repos/{os.environ['GITHUB_REPOSITORY']}/check-runs","--input","-"], input=json.dumps(payload), text=True, capture_output=True)
-          print(r.returncode, r.stdout[:300], r.stderr[:300])
-          PY
+          mkdir -p ci-artifacts
+          cp build/libs/*.jar ci-artifacts/
+          git fetch origin
+          git rebase origin/${GITHUB_REF_NAME}
+          git -c user.name="ci-bot" -c user.email="ci-bot@users.noreply.github.com" add ci-artifacts
+          git -c user.name="ci-bot" -c user.email="ci-bot@users.noreply.github.com" commit -m "ci artifacts [skip ci]" || true
+          git push origin HEAD:${GITHUB_REF_NAME}
+      - name: run game tests
+        run: ./gradlew runGameTest
