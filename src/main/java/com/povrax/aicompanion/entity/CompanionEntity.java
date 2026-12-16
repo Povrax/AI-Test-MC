@@ -4,6 +4,11 @@ import java.util.Optional;
 
 import org.jspecify.annotations.Nullable;
 
+import com.povrax.aicompanion.AICompanion;
+import com.povrax.aicompanion.ai.combat.CompanionCombatGoal;
+import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
+import com.povrax.aicompanion.ai.follow.CompanionFollowGoal;
+import com.povrax.aicompanion.ai.locomotion.CompanionLocomotion;
 import com.povrax.aicompanion.registry.ModEntities;
 
 import net.minecraft.network.chat.Component;
@@ -28,10 +33,9 @@ import net.minecraft.world.entity.TamableAnimal;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
-import net.minecraft.world.entity.ai.goal.FollowOwnerGoal;
+import net.minecraft.world.entity.ai.goal.WrappedGoal;
 import net.minecraft.world.entity.ai.goal.target.HurtByTargetGoal;
 import net.minecraft.world.entity.ai.goal.LookAtPlayerGoal;
-import net.minecraft.world.entity.ai.goal.MeleeAttackGoal;
 import net.minecraft.world.entity.ai.goal.target.OwnerHurtByTargetGoal;
 import net.minecraft.world.entity.ai.goal.target.OwnerHurtTargetGoal;
 import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal;
@@ -71,8 +75,40 @@ public class CompanionEntity extends TamableAnimal {
 	/** Last emote serial observed by the client-side animation state updater. */
 	private int seenEmoteSerial = -1;
 
+	/** Telemetry ring buffer feeding the F8 debug HUD and {@code /companion debug dump}. */
+	private final CompanionDebugTracker debugTracker = new CompanionDebugTracker();
+
+	/** Post-tick parkour layer: gap jumps, narrow-bridge balancing, hazard sampling. */
+	private final CompanionLocomotion locomotion = new CompanionLocomotion();
+
 	public CompanionEntity(EntityType<? extends CompanionEntity> type, Level level) {
 		super(type, level);
+	}
+
+	public CompanionDebugTracker getDebugTracker() {
+		return this.debugTracker;
+	}
+
+	/** Short slash-joined names of the currently running movement goals, for the debug HUD. */
+	public String runningGoalSummary() {
+		StringBuilder summary = new StringBuilder();
+		for (WrappedGoal wrapped : this.goalSelector.getAvailableGoals()) {
+			if (!wrapped.isRunning()) {
+				continue;
+			}
+			String name = wrapped.getGoal().getClass().getSimpleName();
+			if (name.endsWith("Goal")) {
+				name = name.substring(0, name.length() - 4);
+			}
+			if (summary.length() > 0) {
+				summary.append('+');
+			}
+			summary.append(name);
+			if (summary.length() > 48) {
+				break;
+			}
+		}
+		return summary.length() == 0 ? "idle" : summary.toString();
 	}
 
 	public static AttributeSupplier.Builder createCompanionAttributes() {
@@ -90,8 +126,8 @@ public class CompanionEntity extends TamableAnimal {
 		this.goalSelector.addGoal(1, new SitWhenOrderedToGoal(this));
 		this.goalSelector.addGoal(2, new TemptGoal(this, 1.1,
 				stack -> stack.is(Items.GOLDEN_APPLE) || stack.is(Items.COOKIE), false));
-		this.goalSelector.addGoal(3, new FollowOwnerGoal(this, 1.0, 6.0F, 2.0F));
-		this.goalSelector.addGoal(4, new MeleeAttackGoal(this, 1.15, true));
+		this.goalSelector.addGoal(3, new CompanionFollowGoal(this, 6.0F, 2.0F));
+		this.goalSelector.addGoal(4, new CompanionCombatGoal(this));
 		this.goalSelector.addGoal(6, new WaterAvoidingRandomStrollGoal(this, 1.0));
 		this.goalSelector.addGoal(7, new LookAtPlayerGoal(this, Player.class, 8.0F));
 		this.goalSelector.addGoal(8, new RandomLookAroundGoal(this));
@@ -233,20 +269,28 @@ public class CompanionEntity extends TamableAnimal {
 
 	@Override
 	public void tick() {
-		super.tick();
+		try {
+			super.tick();
 
-		if (this.level().isClientSide()) {
-			this.updateEmoteAnimationState();
-			this.applyEmotePose();
-		} else {
-			int remaining = this.getEmoteTicks();
-			if (remaining > 0) {
-				this.entityData.set(DATA_EMOTE_TICKS, remaining - 1);
-				if (remaining - 1 == 0) {
-					this.stopEmote();
+			if (this.level().isClientSide()) {
+				this.updateEmoteAnimationState();
+				this.applyEmotePose();
+			} else {
+				int remaining = this.getEmoteTicks();
+				if (remaining > 0) {
+					this.entityData.set(DATA_EMOTE_TICKS, remaining - 1);
+					if (remaining - 1 == 0) {
+						this.stopEmote();
+					}
 				}
+				this.applyEmotePose();
+				this.locomotion.tick(this);
+				this.debugTracker.finalizeTick(this);
 			}
-			this.applyEmotePose();
+		} catch (Exception error) {
+			// Capture the failure for the debug dump instead of crashing the tick loop.
+			this.debugTracker.recordError(this.tickCount, error);
+			AICompanion.LOGGER.error("Companion tick failed", error);
 		}
 	}
 
@@ -319,8 +363,17 @@ public class CompanionEntity extends TamableAnimal {
 	@Override
 	public boolean hurtServer(ServerLevel level, DamageSource source, float damage) {
 		boolean result = super.hurtServer(level, source, damage);
-		if (result && this.random.nextInt(4) == 0) {
-			this.playEmote(CompanionEmote.ANNOYED);
+		if (result) {
+			String attacker = source.getEntity() != null
+					? source.getEntity().getName().getString()
+					: (source.getDirectEntity() != null
+							? source.getDirectEntity().getClass().getSimpleName()
+							: "environment");
+			this.debugTracker.record(this.tickCount, "hurt",
+					"took " + Math.round(damage * 10.0) / 10.0 + " from " + attacker);
+			if (this.random.nextInt(4) == 0) {
+				this.playEmote(CompanionEmote.ANNOYED);
+			}
 		}
 		return result;
 	}

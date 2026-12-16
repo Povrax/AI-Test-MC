@@ -12,6 +12,8 @@
   "companion.aicompanion.come": "%s is on the way!",
   "companion.aicompanion.sit": "%s sits down.",
   "companion.aicompanion.status": "%s — %s, %s, health %s, %s blocks away.",
+  "companion.aicompanion.debug_dump": "Debug dump written to %s (%s decisions, %s errors).",
+  "companion.aicompanion.debug_dump_failed": "Could not write debug dump: %s",
 
   "companion.aicompanion.toast.voice.title": "Companion Voice",
   "companion.aicompanion.toast.voice.listening": "Listening... release the key to talk.",
@@ -39,5 +41,6 @@
 
   "key.aicompanion.voice": "Push to Talk (Companion)",
   "key.aicompanion.config": "Companion Settings",
+  "key.aicompanion.debug": "Toggle Companion Debug HUD",
   "key.category.aicompanion.main": "AI Companion"
 }

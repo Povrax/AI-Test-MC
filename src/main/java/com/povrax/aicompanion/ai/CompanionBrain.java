@@ -150,20 +150,26 @@ public final class CompanionBrain {
 			return;
 		}
 
-		Reply reply = this.respond(companion, player, message);
-		if (reply == null) {
-			return;
-		}
+		try {
+			Reply reply = this.respond(companion, player, message);
+			if (reply == null) {
+				return;
+			}
 
-		if (reply.emote() != null && reply.emote() != CompanionEmote.NONE) {
-			companion.playEmote(reply.emote());
-		}
+			if (reply.emote() != null && reply.emote() != CompanionEmote.NONE) {
+				companion.playEmote(reply.emote());
+			}
 
-		Component formatted = formatCompanionMessage(companion, reply.text());
-		companion.setLastReply(formatted);
-		player.sendSystemMessage(formatted);
-		CompanionNetwork.sendCompanionReply(player, companion, reply.text());
-		CompanionNetwork.sendCompanionState(player, companion);
+			Component formatted = formatCompanionMessage(companion, reply.text());
+			companion.setLastReply(formatted);
+			player.sendSystemMessage(formatted);
+			CompanionNetwork.sendCompanionReply(player, companion, reply.text());
+			CompanionNetwork.sendCompanionState(player, companion);
+		} catch (Exception error) {
+			// Keep the conversation pipeline alive and leave the failure in the dump.
+			companion.getDebugTracker().recordError(companion.tickCount, error);
+			AICompanion.LOGGER.error("Companion reply pipeline failed", error);
+		}
 	}
 
 	/** Runs the active {@link Brain} to produce a reply. */

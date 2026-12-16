@@ -5,6 +5,8 @@ import java.nio.file.Path;
 import com.mojang.blaze3d.platform.InputConstants;
 
 import com.povrax.aicompanion.AICompanion;
+import com.povrax.aicompanion.client.debug.CompanionDebugState;
+import com.povrax.aicompanion.client.hud.CompanionDebugHudElement;
 import com.povrax.aicompanion.client.hud.CompanionHudElement;
 import com.povrax.aicompanion.client.render.CompanionRenderLayer;
 import com.povrax.aicompanion.client.render.CompanionModel;
@@ -44,6 +46,7 @@ public final class AICompanionClient implements ClientModInitializer {
 
 	private static KeyMapping voiceKey;
 	private static KeyMapping configKey;
+	private static KeyMapping debugKey;
 
 	private static VoskSpeechRecognizer recognizer;
 	private static boolean voiceKeyWasDown = false;
@@ -63,6 +66,10 @@ public final class AICompanionClient implements ClientModInitializer {
 				VanillaHudElements.CHAT,
 				Identifier.fromNamespaceAndPath(AICompanion.MOD_ID, "companion_card"),
 				new CompanionHudElement());
+		HudElementRegistry.attachElementBefore(
+				VanillaHudElements.CHAT,
+				Identifier.fromNamespaceAndPath(AICompanion.MOD_ID, "companion_debug"),
+				new CompanionDebugHudElement());
 
 		KeyMapping.Category category = KeyMapping.Category.register(
 				Identifier.fromNamespaceAndPath(AICompanion.MOD_ID, "main"));
@@ -70,6 +77,8 @@ public final class AICompanionClient implements ClientModInitializer {
 				"key.aicompanion.voice", InputConstants.KEY_V, category));
 		configKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
 				"key.aicompanion.config", InputConstants.KEY_K, category));
+		debugKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+				"key.aicompanion.debug", InputConstants.KEY_F8, category));
 
 		ClientPlayNetworking.registerGlobalReceiver(CompanionNetwork.CompanionStatePayload.TYPE, (payload, context) ->
 				context.client().execute(() -> CompanionClientState.update(
@@ -86,8 +95,12 @@ public final class AICompanionClient implements ClientModInitializer {
 					}
 				}));
 
+		ClientPlayNetworking.registerGlobalReceiver(CompanionNetwork.CompanionDebugPayload.TYPE, (payload, context) ->
+				context.client().execute(() -> CompanionDebugState.setLatest(payload)));
+
 		ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> {
 			CompanionClientState.clear();
+			CompanionDebugState.clear();
 			if (recognizer != null) {
 				recognizer.stop();
 			}
@@ -101,6 +114,12 @@ public final class AICompanionClient implements ClientModInitializer {
 	private static void onEndTick(Minecraft client) {
 		while (configKey != null && configKey.consumeClick()) {
 			client.gui.setScreen(new CompanionConfigScreen(client.gui.screen()));
+		}
+
+		while (debugKey != null && debugKey.consumeClick() && client.player != null) {
+			boolean next = !CompanionDebugState.isEnabled();
+			CompanionDebugState.setEnabled(next);
+			ClientPlayNetworking.send(new CompanionNetwork.DebugTogglePayload(next));
 		}
 
 		if (voiceKey == null) {

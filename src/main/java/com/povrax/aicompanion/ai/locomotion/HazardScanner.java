@@ -1,0 +1,318 @@
+package com.povrax.aicompanion.ai.locomotion;
+
+import java.util.ArrayList;
+import java.util.List;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.tags.FluidTags;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * Pure world-scanning helpers shared by locomotion and combat:
+ *
+ * <ul>
+ *   <li>hazard classification (lava, fire, cactus, magma, campfires, ...),</li>
+ *   <li>area hazard scoring used when picking retreat/escape vectors,</li>
+ *   <li>gap detection in front of the companion (parkour jump candidates),</li>
+ *   <li>narrow-bridge (1-block path over danger) detection,</li>
+ *   <li>the safest escape direction away from a threat.</li>
+ * </ul>
+ *
+ * <p>Every method is static and side-effect free so game tests can exercise
+ * them directly against a built structure.
+ */
+public final class HazardScanner {
+	/** Column classification: hazard directly in the way. */
+	private static final int COLUMN_BLOCKED = Integer.MIN_VALUE;
+	/** Column classification: no floor within the scan depth (void). */
+	private static final int COLUMN_VOID = Integer.MAX_VALUE;
+	/** Deepest floor a parkour jump may land on, relative to the current floor. */
+	private static final int MAX_LANDING_DROP = 2;
+	private static final int MAX_LANDING_RISE = 1;
+	/** Maximum number of dangerous blocks (gap length) the companion may jump across. */
+	private static final int MAX_GAP = 3;
+	/** How far ahead, in blocks, gap detection looks. */
+	private static final int GAP_SCAN_DEPTH = 4;
+
+	private static final double[][] ESCAPE_DIRS = {
+			{1.0, 0.0},
+			{0.7071, 0.7071},
+			{0.0, 1.0},
+			{-0.7071, 0.7071},
+			{-1.0, 0.0},
+			{-0.7071, -0.7071},
+			{0.0, -1.0},
+			{0.7071, -0.7071},
+	};
+
+	private HazardScanner() {
+	}
+
+	// ------------------------------------------------------------------
+	// Classification
+	// ------------------------------------------------------------------
+
+	/** True when the block hurts or blocks the companion (lava, fire, cactus, ...). */
+	public static boolean isHazardBlock(BlockState state) {
+		return state.is(Blocks.LAVA)
+				|| state.is(Blocks.FIRE)
+				|| state.is(Blocks.SOUL_FIRE)
+				|| state.is(Blocks.MAGMA_BLOCK)
+				|| state.is(Blocks.CAMPFIRE)
+				|| state.is(Blocks.SOUL_CAMPFIRE)
+				|| state.is(Blocks.CACTUS)
+				|| state.is(Blocks.SWEET_BERRY_BUSH)
+				|| state.is(Blocks.WITHER_ROSE)
+				|| state.is(Blocks.POWDER_SNOW)
+				|| state.is(Blocks.POINTED_DRIPSTONE)
+				|| state.is(Blocks.COBWEB)
+				|| state.getFluidState().is(FluidTags.LAVA);
+	}
+
+	/** True when the block at {@code pos} can be stood on (any collision, hazardous or not). */
+	public static boolean hasFloor(Level level, BlockPos pos) {
+		BlockState state = level.getBlockState(pos);
+		return !state.isAir() && !state.getCollisionShape(level, pos).isEmpty();
+	}
+
+	/** True when the block at {@code pos} is solid and safe to land on. */
+	public static boolean isSafeFloor(Level level, BlockPos pos) {
+		BlockState state = level.getBlockState(pos);
+		return !state.isAir() && !state.getCollisionShape(level, pos).isEmpty() && !isHazardBlock(state);
+	}
+
+	private static boolean isPassable(Level level, BlockPos pos) {
+		BlockState state = level.getBlockState(pos);
+		if (isHazardBlock(state)) {
+			return false;
+		}
+		return state.isAir() || state.getCollisionShape(level, pos).isEmpty();
+	}
+
+	// ------------------------------------------------------------------
+	// Scoring
+	// ------------------------------------------------------------------
+
+	/**
+	 * Sums hazard blocks in a {@code (2r+1) x 3 x (2r+1)} box around {@code center}
+	 * and adds a penalty for deep voids below. Used to compare retreat candidates.
+	 */
+	public static double scoreArea(Level level, BlockPos center, int radius) {
+		double score = 0.0;
+		for (int dx = -radius; dx <= radius; dx++) {
+			for (int dz = -radius; dz <= radius; dz++) {
+				for (int dy = -1; dy <= 1; dy++) {
+					if (isHazardBlock(level.getBlockState(center.offset(dx, dy, dz)))) {
+						score += 1.0;
+					}
+				}
+				if (isVoidBelow(level, center.offset(dx, -1, dz), 3)) {
+					score += 3.0;
+				}
+			}
+		}
+		return score;
+	}
+
+	/** True when no solid, non-hazardous floor exists within {@code depth} blocks below {@code top}. */
+	public static boolean isVoidBelow(Level level, BlockPos top, int depth) {
+		for (int i = 0; i <= depth; i++) {
+			BlockPos pos = top.below(i);
+			BlockState state = level.getBlockState(pos);
+			if (!state.isAir() && !state.getCollisionShape(level, pos).isEmpty() && !isHazardBlock(state)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Picks the direction (unit XZ vector out of 8 compass points) with the lowest
+	 * hazard score around a candidate two-and-a-half blocks away from
+	 * {@code origin}, preferring directions that lead away from {@code awayFrom}.
+	 */
+	public static Vec3 safestEscapeDir(Level level, BlockPos origin, Vec3 awayFrom) {
+		double ax = awayFrom.x;
+		double az = awayFrom.z;
+		double length = Math.sqrt(ax * ax + az * az);
+		if (length < 1.0E-4) {
+			ax = 1.0;
+			az = 0.0;
+		} else {
+			ax /= length;
+			az /= length;
+		}
+
+		double bestScore = Double.MAX_VALUE;
+		double bestDx = ax;
+		double bestDz = az;
+		for (double[] dir : ESCAPE_DIRS) {
+			BlockPos candidate = origin.offset((int) Math.round(dir[0] * 2.5), 0, (int) Math.round(dir[1] * 2.5));
+			double score = scoreArea(level, candidate, 1);
+			double toward = dir[0] * ax + dir[1] * az;
+			if (toward < 0.0) {
+				// Points back at the threat: heavily discourage unless it is the only safe way.
+				score += -toward * 4.0;
+			}
+			if (score < bestScore) {
+				bestScore = score;
+				bestDx = dir[0];
+				bestDz = dir[1];
+			}
+		}
+		return new Vec3(bestDx, 0.0, bestDz);
+	}
+
+	/** Up to twelve "block @ x,y,z" strings describing hazards around the companion. */
+	public static List<String> describeSurroundings(Level level, BlockPos center) {
+		List<String> found = new ArrayList<>();
+		for (int dx = -2; dx <= 2 && found.size() < 12; dx++) {
+			for (int dz = -2; dz <= 2 && found.size() < 12; dz++) {
+				for (int dy = -1; dy <= 1 && found.size() < 12; dy++) {
+					BlockPos pos = center.offset(dx, dy, dz);
+					BlockState state = level.getBlockState(pos);
+					if (isHazardBlock(state)) {
+						found.add(BuiltInRegistries.BLOCK.getKey(state.getBlock())
+								+ " @ " + pos.getX() + "," + pos.getY() + "," + pos.getZ());
+					}
+				}
+			}
+		}
+		return found;
+	}
+
+	// ------------------------------------------------------------------
+	// Parkour: gap / hazard crossing
+	// ------------------------------------------------------------------
+
+	/** Result of a gap scan: a jump to perform, or {@link #NONE}. */
+	public record GapResult(boolean jump, BlockPos landing, int gapLength) {
+		public static final GapResult NONE = new GapResult(false, BlockPos.ZERO, 0);
+
+		@Override
+		public String toString() {
+			return "GapResult[jump=" + this.jump + ", landing=" + this.landing + ", gap=" + this.gapLength + "]";
+		}
+	}
+
+	/**
+	 * Scans up to {@value #GAP_SCAN_DEPTH} blocks ahead along {@code heading} for a
+	 * gap or hazardous floor (lava, cactus, ...) short enough to jump across with a
+	 * safe landing on the other side.
+	 *
+	 * @param feet the block the companion's feet occupy (air level above the floor)
+	 * @param heading horizontal travel direction (need not be normalized)
+	 */
+	public static GapResult scanGap(Level level, BlockPos feet, Vec3 heading) {
+		double hx = heading.x;
+		double hz = heading.z;
+		double horizontal = Math.sqrt(hx * hx + hz * hz);
+		if (horizontal < 1.0E-4) {
+			return GapResult.NONE;
+		}
+		hx /= horizontal;
+		hz /= horizontal;
+
+		int currentFloorY = feet.getY() - 1;
+		if (!hasFloor(level, new BlockPos(feet.getX(), currentFloorY, feet.getZ()))) {
+			return GapResult.NONE;
+		}
+
+		int gap = 0;
+		for (int i = 1; i <= GAP_SCAN_DEPTH; i++) {
+			BlockPos probe = feet.offset((int) Math.round(hx * i), 0, (int) Math.round(hz * i));
+			int floorY = classifyColumn(level, probe, feet.getY());
+			if (floorY == COLUMN_BLOCKED || floorY == COLUMN_VOID) {
+				gap++;
+				continue;
+			}
+			if (gap == 0) {
+				// Clear, walkable ground straight ahead: nothing to jump.
+				return GapResult.NONE;
+			}
+			int heightDiff = floorY - currentFloorY;
+			boolean suitable = gap <= MAX_GAP
+					&& heightDiff >= -MAX_LANDING_DROP
+					&& heightDiff <= MAX_LANDING_RISE;
+			if (suitable) {
+				BlockPos landing = new BlockPos(probe.getX(), floorY, probe.getZ());
+				boolean clearance = isPassable(level, landing.above())
+						&& isPassable(level, landing.above().above());
+				if (clearance) {
+					return new GapResult(true, landing, gap);
+				}
+			}
+			return GapResult.NONE;
+		}
+		return GapResult.NONE;
+	}
+
+	/**
+	 * Classifies the column at feet level: returns the floor Y (safe landing),
+	 * {@link #COLUMN_BLOCKED} when a hazard sits at body height or on the floor,
+	 * or {@link #COLUMN_VOID} when no floor exists within three blocks down.
+	 */
+	private static int classifyColumn(Level level, BlockPos column, int feetY) {
+		if (isHazardBlock(level.getBlockState(column)) || isHazardBlock(level.getBlockState(column.above()))) {
+			return COLUMN_BLOCKED;
+		}
+		for (int y = feetY; y >= feetY - 3; y--) {
+			BlockPos pos = new BlockPos(column.getX(), y, column.getZ());
+			BlockState state = level.getBlockState(pos);
+			if (state.isAir()) {
+				continue;
+			}
+			if (!state.getCollisionShape(level, pos).isEmpty()) {
+				return isHazardBlock(state) ? COLUMN_BLOCKED : y;
+			}
+		}
+		return COLUMN_VOID;
+	}
+
+	// ------------------------------------------------------------------
+	// Parkour: narrow bridge
+	// ------------------------------------------------------------------
+
+	/**
+	 * True when both sides of the companion's heading are open air with a deep
+	 * drop (or hazard) beside the path — i.e. a one-block-wide bridge where the
+	 * companion should slow down and hug the block centre.
+	 */
+	public static boolean isNarrowPath(Level level, BlockPos feet, Vec3 heading) {
+		double hx = heading.x;
+		double hz = heading.z;
+		double horizontal = Math.sqrt(hx * hx + hz * hz);
+		if (horizontal < 1.0E-4) {
+			return false;
+		}
+		hx /= horizontal;
+		hz /= horizontal;
+
+		int ox = (int) Math.round(-hz);
+		int oz = (int) Math.round(hx);
+		if (ox == 0 && oz == 0) {
+			return false;
+		}
+		BlockPos sideA = feet.offset(ox, 0, oz);
+		BlockPos sideB = feet.offset(-ox, 0, -oz);
+		return isSideDropOrHazard(level, sideA) && isSideDropOrHazard(level, sideB);
+	}
+
+	private static boolean isSideDropOrHazard(Level level, BlockPos side) {
+		boolean hazardBeside = isHazardBlock(level.getBlockState(side))
+				|| isHazardBlock(level.getBlockState(side.below()));
+		if (hazardBeside) {
+			return true;
+		}
+		if (!isPassable(level, side)) {
+			// Solid wall beside: a corridor, not a bridge.
+			return false;
+		}
+		// A drop of two or more blocks beside the path makes it a bridge.
+		return isVoidBelow(level, side.below(), 2);
+	}
+}

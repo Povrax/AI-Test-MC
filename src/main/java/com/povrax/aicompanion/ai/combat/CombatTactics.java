@@ -1,0 +1,106 @@
+package com.povrax.aicompanion.ai.combat;
+
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * Pure decision math for the tactical combat AI — no world access, fully
+ * unit-testable from game tests.
+ *
+ * <ul>
+ *   <li>{@link #decide} picks the combat mode from health, distance and the
+ *       attack cooldown (kiting: never trade hits, flee when nearly dead).</li>
+ *   <li>{@link #dodgeVector} turns an incoming-arrow test into a sideways
+ *       dodge impulse perpendicular to the arrow's flight.</li>
+ *   <li>{@link #rotateY} builds the candidate retreat directions around the
+ *       companion's "away from threat" vector.</li>
+ * </ul>
+ */
+public final class CombatTactics {
+	/** Distance at which a ready attack lands. */
+	public static final double ATTACK_RANGE = 2.9;
+	/** Distance the companion tries to hold while the attack cooldown runs. */
+	public static final double KITE_RANGE = 3.2;
+	/** Health ratio at which self-preservation overrides fighting. */
+	public static final double FLEE_HEALTH_RATIO = 0.35;
+	/** Above this alignment (0..1) an arrow is considered aimed at the companion. */
+	public static final double ARROW_INCOMING_DOT = 0.85;
+	/** Sideways impulse applied when dodging. */
+	public static final double DODGE_SPEED = 0.55;
+
+	/** Tactical mode for the current tick. */
+	public enum Mode {
+		/** Move in to strike or close the distance with a full cooldown. */
+		APPROACH,
+		/** Inside striking range with a full cooldown: attack now. */
+		ATTACK,
+		/** Too close while the cooldown runs: back off toward the safest vector. */
+		KITE,
+		/** At range with an empty cooldown: hold the ring / strafe. */
+		STRAFE,
+		/** Low health (or a creeper nearby): run and preserve the companion. */
+		FLEE,
+		/** No target. */
+		HOLD
+	}
+
+	private CombatTactics() {
+	}
+
+	/**
+	 * Chooses the mode for this tick.
+	 *
+	 * @param healthRatio current health divided by max health
+	 * @param distance    distance to the target in blocks
+	 * @param attackReady true when the attack cooldown has expired
+	 */
+	public static Mode decide(double healthRatio, double distance, boolean attackReady) {
+		if (healthRatio <= FLEE_HEALTH_RATIO) {
+			return Mode.FLEE;
+		}
+		if (attackReady) {
+			return distance <= ATTACK_RANGE ? Mode.ATTACK : Mode.APPROACH;
+		}
+		return distance < KITE_RANGE ? Mode.KITE : Mode.STRAFE;
+	}
+
+	/**
+	 * Returns a horizontal dodge impulse perpendicular to an incoming arrow, or
+	 * {@link Vec3#ZERO} when the arrow is not a threat.
+	 *
+	 * @param arrowVelocity the arrow's current flight vector
+	 * @param toCompanion   vector from the arrow toward the companion
+	 */
+	public static Vec3 dodgeVector(Vec3 arrowVelocity, Vec3 toCompanion) {
+		double vx = arrowVelocity.x;
+		double vz = arrowVelocity.z;
+		double horizontal = Math.sqrt(vx * vx + vz * vz);
+		if (horizontal < 1.0E-4) {
+			return Vec3.ZERO;
+		}
+		vx /= horizontal;
+		vz /= horizontal;
+
+		double tx = toCompanion.x;
+		double tz = toCompanion.z;
+		double toLength = Math.sqrt(tx * tx + tz * tz);
+		if (toLength < 1.0E-4) {
+			return Vec3.ZERO;
+		}
+		tx /= toLength;
+		tz /= toLength;
+
+		if (vx * tx + vz * tz <= ARROW_INCOMING_DOT) {
+			return Vec3.ZERO;
+		}
+		// 90° left of the arrow's flight path: guaranteed no forward component.
+		return new Vec3(-vz * DODGE_SPEED, 0.0, vx * DODGE_SPEED);
+	}
+
+	/** Rotates a horizontal vector by {@code degrees} around Y. */
+	public static Vec3 rotateY(Vec3 vector, double degrees) {
+		double radians = Math.toRadians(degrees);
+		double cos = Math.cos(radians);
+		double sin = Math.sin(radians);
+		return new Vec3(vector.x * cos - vector.z * sin, 0.0, vector.x * sin + vector.z * cos);
+	}
+}

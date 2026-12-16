@@ -1,9 +1,15 @@
 package com.povrax.aicompanion.command;
 
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.povrax.aicompanion.ai.CompanionBrain;
+import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
 import com.povrax.aicompanion.entity.CompanionEmote;
 import com.povrax.aicompanion.entity.CompanionEntity;
 import com.povrax.aicompanion.entity.CompanionPersonality;
@@ -54,7 +60,9 @@ public final class CompanionCommand {
 								.executes(CompanionCommand::personality)))
 				.then(Commands.literal("come").executes(CompanionCommand::come))
 				.then(Commands.literal("sit").executes(CompanionCommand::sit))
-				.then(Commands.literal("status").executes(CompanionCommand::status)));
+				.then(Commands.literal("status").executes(CompanionCommand::status))
+				.then(Commands.literal("debug")
+						.then(Commands.literal("dump").executes(CompanionCommand::debugDump))));
 	}
 
 	private static int summon(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
@@ -181,5 +189,34 @@ public final class CompanionCommand {
 				Math.round(companion.getHealth()),
 				Math.round(player.distanceTo(companion))), false);
 		return 1;
+	}
+
+	/**
+	 * {@code /companion debug dump}: writes the companion's decision log, live
+	 * state, hazard scan and captured errors to {@code logs/companion-debug.json}
+	 * so the player can hand the file over for diagnosis.
+	 */
+	private static int debugDump(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
+		CommandSourceStack source = context.getSource();
+		ServerPlayer player = source.getPlayerOrException();
+		CompanionEntity companion = CompanionBrain.get().findCompanionFor(player);
+		if (companion == null) {
+			source.sendFailure(Component.translatable("companion.aicompanion.no_companion"));
+			return 0;
+		}
+		try {
+			CompanionDebugTracker tracker = companion.getDebugTracker();
+			String json = tracker.buildJson(companion);
+			Path file = source.getServer().getFile("logs/companion-debug.json");
+			Files.createDirectories(file.getParent());
+			Files.writeString(file, json, StandardCharsets.UTF_8);
+			source.sendSuccess(() -> Component.translatable("companion.aicompanion.debug_dump",
+					file.toAbsolutePath().toString(), tracker.size(), tracker.getErrorCount()), false);
+			return 1;
+		} catch (IOException error) {
+			source.sendFailure(Component.translatable("companion.aicompanion.debug_dump_failed",
+					String.valueOf(error.getMessage())));
+			return 0;
+		}
 	}
 }

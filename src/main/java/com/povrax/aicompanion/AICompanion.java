@@ -4,6 +4,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.povrax.aicompanion.ai.CompanionBrain;
+import com.povrax.aicompanion.ai.debug.CompanionDebugSessions;
 import com.povrax.aicompanion.command.CompanionCommand;
 import com.povrax.aicompanion.event.CompanionChatListener;
 import com.povrax.aicompanion.network.CompanionNetwork;
@@ -49,8 +50,14 @@ public final class AICompanion implements ModInitializer {
 		CompanionChatListener.register();
 
 		ServerLifecycleEvents.SERVER_STARTED.register(server -> CompanionBrain.get().onServerStarted(server));
-		ServerLifecycleEvents.SERVER_STOPPING.register(server -> CompanionBrain.get().onServerStopping());
-		ServerTickEvents.END_SERVER_TICK.register(server -> CompanionBrain.get().tick(server));
+		ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+			CompanionBrain.get().onServerStopping();
+			CompanionDebugSessions.get().clear();
+		});
+		ServerTickEvents.END_SERVER_TICK.register(server -> {
+			CompanionBrain.get().tick(server);
+			CompanionDebugSessions.get().tick(server);
+		});
 
 		LOGGER.info("{} loaded — say hi to your new companion!", MOD_NAME);
 	}
