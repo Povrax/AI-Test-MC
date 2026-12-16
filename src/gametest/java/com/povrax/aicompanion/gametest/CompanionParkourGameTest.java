@@ -15,7 +15,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.chat.Component;
-import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -54,7 +54,7 @@ public final class CompanionParkourGameTest {
 	@GameTest(maxTicks = 60)
 	public void cookieFinderRespectsRadiusAndGlint(GameTestHelper helper) {
 		CompanionEntity companion = helper.spawnWithNoFreeWill(ModEntities.COMPANION, SPAWN_POS);
-		ItemEntity glinted = helper.spawn(EntityType.ITEM, new BlockPos(6, 1, 4));
+		ItemEntity glinted = helper.spawn(EntityTypes.ITEM, new BlockPos(6, 1, 4));
 		glinted.setItem(TestCookie.create());
 
 		ItemEntity found = TestCookie.findNearby(helper.getLevel(), companion.blockPosition(), 32);
@@ -66,7 +66,7 @@ public final class CompanionParkourGameTest {
 
 		// A plain (non-glinted) cookie is never picked up.
 		glinted.discard();
-		ItemEntity plain = helper.spawn(EntityType.ITEM, new BlockPos(6, 1, 4));
+		ItemEntity plain = helper.spawn(EntityTypes.ITEM, new BlockPos(6, 1, 4));
 		plain.setItem(new ItemStack(Items.COOKIE));
 		helper.assertTrue(TestCookie.findNearby(helper.getLevel(), companion.blockPosition(), 32) == null,
 				Component.literal("plain cookies must be ignored"));
