@@ -1,5 +1,7 @@
 name: build
 on: [pull_request, push, workflow_dispatch]
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -9,5 +11,13 @@ jobs:
         with:
           java-version: '25'
           distribution: 'microsoft'
-      - run: chmod +x ./gradlew
-      - run: echo "probe ok"
+      - name: probe commit-back
+        run: |
+          set -x
+          mkdir -p ci-out
+          echo "hello from ci $(date -u)" > ci-out/probe.txt
+          git -c user.name="ci-bot" -c user.email="ci-bot@users.noreply.github.com" add ci-out/probe.txt
+          git -c user.name="ci-bot" -c user.email="ci-bot@users.noreply.github.com" commit -m "ci probe [ci-skip]" || true
+          git push origin HEAD:${GITHUB_REF_NAME} || echo "PUSH FAILED"
+      - name: finish
+        run: echo done
