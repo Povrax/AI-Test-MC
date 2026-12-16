@@ -49,16 +49,6 @@ jobs:
         with:
           name: libs
           path: build/libs/
-      - name: commit jars back to the branch
-        if: github.event_name == 'push'
-        run: |
-          mkdir -p ci-artifacts
-          cp build/libs/*.jar ci-artifacts/
-          git fetch origin
-          git rebase origin/${GITHUB_REF_NAME}
-          git -c user.name="ci-bot" -c user.email="ci-bot@users.noreply.github.com" add ci-artifacts
-          git -c user.name="ci-bot" -c user.email="ci-bot@users.noreply.github.com" commit -m "ci artifacts [skip ci]" || true
-          git push origin HEAD:${GITHUB_REF_NAME}
       - name: run game tests
         run: ./gradlew runGameTest --console=plain 2>&1 | tee gametest-output.txt
       - name: report game test output as a check-run
@@ -77,6 +67,44 @@ jobs:
               "status": "completed",
               "conclusion": "failure",
               "output": {"title": "game tests failed", "summary": "runGameTest output (tail)", "text": tail},
+          }
+          r = subprocess.run(
+              ["gh", "api", "-X", "POST", f"repos/{os.environ['GITHUB_REPOSITORY']}/check-runs", "--input", "-"],
+              input=json.dumps(payload), text=True, capture_output=True)
+          print(r.returncode, r.stdout[:300], r.stderr[:300])
+          PY
+      - name: commit jars back to the branch
+        if: github.event_name == 'push'
+        run: |
+          set -o pipefail
+          {
+            echo "HEAD=$(git rev-parse HEAD)"
+            echo "origin/${GITHUB_REF_NAME}=$(git rev-parse origin/${GITHUB_REF_NAME} || echo missing)"
+            git status --porcelain=v1
+            mkdir -p ci-artifacts
+            cp build/libs/*.jar ci-artifacts/
+            git fetch origin
+            git rebase origin/${GITHUB_REF_NAME}
+            git -c user.name="ci-bot" -c user.email="ci-bot@users.noreply.github.com" add ci-artifacts
+            git -c user.name="ci-bot" -c user.email="ci-bot@users.noreply.github.com" commit -m "ci artifacts [skip ci]" || true
+            git push origin HEAD:${GITHUB_REF_NAME}
+          } 2>&1 | tee commit-back-output.txt
+      - name: report commit-back output as a check-run
+        if: failure() && hashFiles('commit-back-output.txt') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess
+          p = pathlib.Path('commit-back-output.txt')
+          text = p.read_text(errors='replace') if p.exists() else 'no commit-back output captured'
+          tail = text[-60000:]
+          payload = {
+              "name": "ci-report",
+              "head_sha": os.environ["GITHUB_SHA"],
+              "status": "completed",
+              "conclusion": "failure",
+              "output": {"title": "commit-back failed", "summary": "jar commit-back output (tail)", "text": tail},
           }
           r = subprocess.run(
               ["gh", "api", "-X", "POST", f"repos/{os.environ['GITHUB_REPOSITORY']}/check-runs", "--input", "-"],
