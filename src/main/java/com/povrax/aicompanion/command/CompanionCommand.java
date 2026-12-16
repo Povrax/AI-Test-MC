@@ -13,6 +13,7 @@ import net.minecraft.commands.CommandPermissionLevels;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.StringArgument;
+import net.minecraft.commands.suggestions.SuggestionProviders;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -35,21 +36,21 @@ public final class CompanionCommand {
 								.executes(CompanionCommand::say)))
 				.then(Commands.literal("emote")
 						.then(Commands.argument("emote", StringArgument.word())
-								.suggests((context, builder) -> {
+								.suggests(SuggestionProviders.serverOnly((server, context, builder) -> {
 									for (CompanionEmote emote : CompanionEmote.values()) {
 										builder.suggest(emote.name().toLowerCase());
 									}
 									return builder.buildFuture();
-								})
+								}))
 								.executes(CompanionCommand::emote)))
 				.then(Commands.literal("personality")
 						.then(Commands.argument("personality", StringArgument.word())
-								.suggests((context, builder) -> {
+								.suggests(SuggestionProviders.serverOnly((server, context, builder) -> {
 									for (CompanionPersonality personality : CompanionPersonality.values()) {
 										builder.suggest(personality.key);
 									}
 									return builder.buildFuture();
-								})
+								}))
 								.executes(CompanionCommand::personality)))
 				.then(Commands.literal("come").executes(CompanionCommand::come))
 				.then(Commands.literal("sit").executes(CompanionCommand::sit))
