@@ -9,6 +9,7 @@ import com.povrax.aicompanion.entity.CompanionEntity;
 import com.povrax.aicompanion.entity.CompanionPersonality;
 import com.povrax.aicompanion.registry.ModEntities;
 
+import net.minecraft.commands.CommandPermissionLevels;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
 import net.minecraft.commands.arguments.StringArgument;
@@ -27,7 +28,7 @@ public final class CompanionCommand {
 
 	public static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
 		dispatcher.register(Commands.literal("companion")
-				.requires(Commands.hasPermission(Commands.LEVEL_GAMEMASTERS))
+				.requires(Commands.hasPermission(CommandPermissionLevels.LEVEL_GAMEMASTERS))
 				.then(Commands.literal("summon").executes(CompanionCommand::summon))
 				.then(Commands.literal("say")
 						.then(Commands.argument("message", StringArgument.greedyString())

@@ -17,7 +17,7 @@ jobs:
       - name: build
         run: |
           set -o pipefail
-          ./gradlew build --stacktrace --console=plain 2>&1 | tee build-output.txt
+          ./gradlew build --continue --stacktrace --console=plain 2>&1 | tee build-output.txt
       - name: report build output as a check-run
         if: failure()
         env:
