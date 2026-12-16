@@ -2,6 +2,7 @@ name: build
 on: [pull_request, push, workflow_dispatch]
 permissions:
   contents: write
+  checks: write
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -14,7 +15,31 @@ jobs:
       - name: chmod gradlew
         run: chmod +x ./gradlew
       - name: build
-        run: ./gradlew build
+        run: |
+          set -o pipefail
+          ./gradlew build --stacktrace --console=plain 2>&1 | tee build-output.txt
+      - name: report build output as a check-run
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess
+          p = pathlib.Path('build-output.txt')
+          text = p.read_text(errors='replace') if p.exists() else 'no build output captured'
+          tail = text[-60000:]
+          payload = {
+              "name": "ci-report",
+              "head_sha": os.environ["GITHUB_SHA"],
+              "status": "completed",
+              "conclusion": "failure",
+              "output": {"title": "build failed", "summary": "gradle build output (tail)", "text": tail},
+          }
+          r = subprocess.run(
+              ["gh", "api", "-X", "POST", f"repos/{os.environ['GITHUB_REPOSITORY']}/check-runs", "--input", "-"],
+              input=json.dumps(payload), text=True, capture_output=True)
+          print(r.returncode, r.stdout[:300], r.stderr[:300])
+          PY
       - uses: actions/upload-artifact@v7
         with:
           name: libs
@@ -30,4 +55,26 @@ jobs:
           git -c user.name="ci-bot" -c user.email="ci-bot@users.noreply.github.com" commit -m "ci artifacts [skip ci]" || true
           git push origin HEAD:${GITHUB_REF_NAME}
       - name: run game tests
-        run: ./gradlew runGameTest
+        run: ./gradlew runGameTest --console=plain 2>&1 | tee gametest-output.txt
+      - name: report game test output as a check-run
+        if: failure() && hashFiles('gametest-output.txt') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess
+          p = pathlib.Path('gametest-output.txt')
+          text = p.read_text(errors='replace') if p.exists() else 'no game test output captured'
+          tail = text[-60000:]
+          payload = {
+              "name": "ci-report",
+              "head_sha": os.environ["GITHUB_SHA"],
+              "status": "completed",
+              "conclusion": "failure",
+              "output": {"title": "game tests failed", "summary": "runGameTest output (tail)", "text": tail},
+          }
+          r = subprocess.run(
+              ["gh", "api", "-X", "POST", f"repos/{os.environ['GITHUB_REPOSITORY']}/check-runs", "--input", "-"],
+              input=json.dumps(payload), text=True, capture_output=True)
+          print(r.returncode, r.stdout[:300], r.stderr[:300])
+          PY
