@@ -1,21 +1,28 @@
 name: build
 on: [pull_request, push, workflow_dispatch]
 permissions:
-  contents: write
+  contents: read
+  checks: write
 jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
-      - uses: actions/setup-java@v5
-        with:
-          java-version: '25'
-          distribution: 'microsoft'
-      - name: probe artifact
+      - name: probe check-run report
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p ci-out
-          echo "artifact probe $(date -u)" > ci-out/probe.txt
-      - uses: actions/upload-artifact@v7
-        with:
-          name: probe
-          path: ci-out/probe.txt
+          printf 'line1 hello\nline2 error: cannot find symbol XYZ\nline3\n' > /tmp/report.txt
+          python3 - <<'PY'
+          import json, os, subprocess
+          text = open('/tmp/report.txt').read()
+          payload = {
+            "name": "ci-report",
+            "head_sha": os.environ["GITHUB_SHA"],
+            "status": "completed",
+            "conclusion": "success",
+            "output": {"title": "report", "summary": "probe summary", "text": text},
+          }
+          r = subprocess.run(["gh","api","-X","POST",f"repos/{os.environ['GITHUB_REPOSITORY']}/check-runs","--input","-"], input=json.dumps(payload), text=True, capture_output=True)
+          print(r.returncode, r.stdout[:300], r.stderr[:300])
+          PY
