@@ -4,7 +4,6 @@ import com.povrax.aicompanion.client.CompanionClientConfig;
 import com.povrax.aicompanion.client.CompanionClientState;
 
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement;
-import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -53,7 +52,7 @@ public final class CompanionHudElement implements HudElement {
 		if (hasReply) {
 			String reply = "“" + state.replyText + "”";
 			String trimmed = font.plainSubstrByWidth(reply, PANEL_WIDTH - 10);
-			graphics.text(font, trimmed, textX, textY + LINE_HEIGHT, ChatFormatting.WHITE.getColor() | 0xFF000000, true);
+			graphics.text(font, trimmed, textX, textY + LINE_HEIGHT, 0xFFFFFFFF, true);
 		}
 
 		// Thin health bar along the bottom edge of the panel.
