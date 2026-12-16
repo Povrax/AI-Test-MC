@@ -304,7 +304,7 @@ public class CompanionCombatGoal extends Goal {
 				Vec3 motion = this.companion.getDeltaMovement();
 				double popUp = this.companion.onGround() ? 0.35 : Math.max(motion.y, 0.0);
 				this.companion.setDeltaMovement(dodge.x, popUp, dodge.z);
-				this.companion.markHurt();
+				this.companion.syncMotion();
 				this.dodgeCooldown = DODGE_COOLDOWN_TICKS;
 				tracker.record(tick, "dodge", "sidestepped incoming arrow");
 				return true;

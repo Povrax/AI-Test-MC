@@ -89,6 +89,11 @@ public class CompanionEntity extends TamableAnimal {
 		return this.debugTracker;
 	}
 
+	/** Forces the server to sync this entity's velocity to clients (parkour impulses). */
+	public void syncMotion() {
+		this.markHurt();
+	}
+
 	/** Short slash-joined names of the currently running movement goals, for the debug HUD. */
 	public String runningGoalSummary() {
 		StringBuilder summary = new StringBuilder();

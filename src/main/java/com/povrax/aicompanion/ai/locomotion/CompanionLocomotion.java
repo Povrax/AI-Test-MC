@@ -102,12 +102,12 @@ public final class CompanionLocomotion {
 		Vec3 motion = companion.getDeltaMovement();
 		double speed = Math.max(AIR_BOOST_MIN_SPEED, Math.sqrt(motion.x * motion.x + motion.z * motion.z));
 		companion.setDeltaMovement(this.boostHeading.x * speed, motion.y, this.boostHeading.z * speed);
-		companion.markHurt();
+		companion.syncMotion();
 	}
 
 	private void launch(CompanionEntity companion, Vec3 heading) {
 		companion.setDeltaMovement(heading.x * JUMP_FORWARD_SPEED, JUMP_POWER, heading.z * JUMP_FORWARD_SPEED);
-		companion.markHurt();
+		companion.syncMotion();
 		this.boostHeading = new Vec3(heading.x, 0.0, heading.z);
 		this.airBoostTicks = AIR_BOOST_TICKS;
 		this.jumpCooldown = JUMP_COOLDOWN_TICKS;
@@ -125,7 +125,7 @@ public final class CompanionLocomotion {
 		double nudgeX = clamp(centerX - companion.getX(), -0.08, 0.08);
 		double nudgeZ = clamp(centerZ - companion.getZ(), -0.08, 0.08);
 		companion.setDeltaMovement(motion.x * 0.8 + nudgeX, motion.y, motion.z * 0.8 + nudgeZ);
-		companion.markHurt();
+		companion.syncMotion();
 	}
 
 	/** Heading for scans: current movement, falling back to the look direction. */
