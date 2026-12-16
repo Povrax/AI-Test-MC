@@ -20,6 +20,7 @@ import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
@@ -29,9 +30,35 @@ import net.fabricmc.fabric.api.gametest.v1.GameTest;
  * parkour planner, landing physics (safe drops, water landings, landing
  * brake inputs), the hard hazard buffer, water assists and the vanilla player
  * speed caps.
+ *
+ * <p>The default {@code fabric-gametest-api-v1:empty} structure is an 8x8x8
+ * air region whose floor (the world surface) sits at relative y=-1, so every
+ * course below fully clears its working columns from y=-1 up to y=9 before
+ * building — tests never depend on what the world or template contains.
  */
 public final class CompanionParkourGameTest {
 	private static final BlockPos SPAWN_POS = new BlockPos(4, 1, 4);
+
+	/** Clears a column area from y=-1 (world surface) to y=9 (above headroom). */
+	private static void clearArea(GameTestHelper helper, int minX, int maxX, int minZ, int maxZ) {
+		for (int x = minX; x <= maxX; x++) {
+			for (int z = minZ; z <= maxZ; z++) {
+				for (int y = -1; y <= 9; y++) {
+					helper.setBlock(new BlockPos(x, y, z), Blocks.AIR);
+				}
+			}
+		}
+	}
+
+	private static String columnDump(GameTestHelper helper, int x, int z) {
+		StringBuilder row = new StringBuilder();
+		for (int y = -1; y <= 7; y++) {
+			BlockState state = helper.getBlockState(new BlockPos(x, y, z));
+			row.append(y).append('=').append(state.getBlock().toString().replace("Block[", "").replace("]", ""))
+					.append(' ');
+		}
+		return row.toString();
+	}
 
 	// ------------------------------------------------------------------
 	// Test cookie
@@ -80,42 +107,24 @@ public final class CompanionParkourGameTest {
 
 	@GameTest(maxTicks = 60)
 	public void plannerCrossesTwoGapsWithJumpEdges(GameTestHelper helper) {
-		// Two-gap course floating in isolation: platforms of stone at y=4
-		// (feet y=5) spanning z=2..6, gaps at x=1..2 and x=6..7. Everything
-		// below/around the course (y=1..3) is cleared so no template floor can
-		// offer a walk-around or walk-under route — the planner must jump.
-		for (int x = -3; x <= 12; x++) {
-			for (int z = 0; z <= 8; z++) {
-				for (int y = 1; y <= 3; y++) {
-					helper.setBlock(new BlockPos(x, y, z), Blocks.AIR);
-				}
-			}
-		}
-		for (int x = -2; x <= 0; x++) {
-			for (int z = 2; z <= 6; z++) {
+		// Two-gap course inside the 8x8 structure: platforms of stone at y=4
+		// (feet y=5) over z=1..6, gaps at x=2 and x=5. Everything else in the
+		// working area is cleared (including the world surface at y=-1) so no
+		// walk-around or walk-under route can exist — the planner must jump.
+		clearArea(helper, 0, 7, 0, 7);
+		for (int x : new int[] {0, 1, 3, 4, 6, 7}) {
+			for (int z = 1; z <= 6; z++) {
 				helper.setBlock(new BlockPos(x, 4, z), Blocks.STONE);
-			}
-		}
-		for (int x = 3; x <= 5; x++) {
-			for (int z = 2; z <= 6; z++) {
-				helper.setBlock(new BlockPos(x, 4, z), Blocks.STONE);
-			}
-		}
-		for (int x = 8; x <= 11; x++) {
-			for (int z = 2; z <= 6; z++) {
-				helper.setBlock(new BlockPos(x, 4, z), Blocks.STONE);
-			}
-		}
-		for (int x : new int[] {1, 2, 6, 7}) {
-			for (int z = 2; z <= 6; z++) {
-				for (int y = 1; y <= 4; y++) {
-					helper.setBlock(new BlockPos(x, y, z), Blocks.AIR);
-				}
 			}
 		}
 
 		BlockPos start = helper.absolutePos(new BlockPos(0, 5, 4));
-		BlockPos goal = helper.absolutePos(new BlockPos(10, 5, 4));
+		BlockPos goal = helper.absolutePos(new BlockPos(7, 5, 4));
+		System.out.println("[phase1-debug] planner start=" + start + " goal=" + goal
+				+ " bounds=" + helper.getBounds()
+				+ " col0=" + columnDump(helper, 0, 4)
+				+ " col2=" + columnDump(helper, 2, 4)
+				+ " col7=" + columnDump(helper, 7, 4));
 		List<ParkourPlanner.Step> steps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
 
 		helper.assertTrue(steps != null && !steps.isEmpty(),
@@ -139,20 +148,25 @@ public final class CompanionParkourGameTest {
 
 	@GameTest(maxTicks = 60)
 	public void hazardBufferShapesLavaRoutes(GameTestHelper helper) {
-		// Floating platform y=6 (feet y=7): x=0..10, z=2..6.
-		for (int x = 0; x <= 10; x++) {
-			for (int z = 2; z <= 6; z++) {
-				helper.setBlock(new BlockPos(x, 6, z), Blocks.STONE);
+		// Platform y=4 (feet y=5) over z=1..6 within the 8x8 structure, with a
+		// three-block-wide lava wall at x=4..6 — too wide to jump (the planner
+		// may never hop over buffered hazard), leaving only the z=4..6 side of
+		// the wall open for the detour.
+		clearArea(helper, 0, 7, 0, 7);
+		for (int x = 0; x <= 7; x++) {
+			for (int z = 1; z <= 6; z++) {
+				helper.setBlock(new BlockPos(x, 4, z), Blocks.STONE);
 			}
 		}
-		// Lava wall at x=5 over z=2..4, leaving the z=5..6 side open.
-		for (int z = 2; z <= 4; z++) {
-			helper.setBlock(new BlockPos(5, 6, z), Blocks.LAVA);
-			helper.setBlock(new BlockPos(5, 7, z), Blocks.LAVA);
+		for (int x = 4; x <= 6; x++) {
+			for (int z = 1; z <= 3; z++) {
+				helper.setBlock(new BlockPos(x, 4, z), Blocks.LAVA);
+				helper.setBlock(new BlockPos(x, 5, z), Blocks.LAVA);
+			}
 		}
 
-		BlockPos start = helper.absolutePos(new BlockPos(0, 7, 4));
-		BlockPos goal = helper.absolutePos(new BlockPos(9, 7, 4));
+		BlockPos start = helper.absolutePos(new BlockPos(0, 5, 4));
+		BlockPos goal = helper.absolutePos(new BlockPos(7, 5, 4));
 		List<ParkourPlanner.Step> openRoute = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
 		helper.assertTrue(openRoute != null,
 				Component.literal("an opening in the lava wall must stay routable"));
@@ -163,17 +177,21 @@ public final class CompanionParkourGameTest {
 		}
 
 		// Close the opening: the wall now spans the whole platform.
-		for (int z = 5; z <= 6; z++) {
-			helper.setBlock(new BlockPos(5, 6, z), Blocks.LAVA);
-			helper.setBlock(new BlockPos(5, 7, z), Blocks.LAVA);
+		for (int x = 4; x <= 6; x++) {
+			for (int z = 4; z <= 6; z++) {
+				helper.setBlock(new BlockPos(x, 4, z), Blocks.LAVA);
+				helper.setBlock(new BlockPos(x, 5, z), Blocks.LAVA);
+			}
 		}
 		List<ParkourPlanner.Step> blockedRoute = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
 		helper.assertTrue(blockedRoute == null,
 				Component.literal("a full lava wall must yield no route, got " + blockedRoute));
 
-		helper.assertTrue(HazardScanner.isWithinHazardBuffer(helper.getLevel(), helper.absolutePos(new BlockPos(4, 7, 4))),
+		helper.assertTrue(HazardScanner.isWithinHazardBuffer(helper.getLevel(),
+						helper.absolutePos(new BlockPos(3, 5, 4))),
 				Component.literal("standing next to the wall must be inside the buffer"));
-		helper.assertTrue(!HazardScanner.isWithinHazardBuffer(helper.getLevel(), helper.absolutePos(new BlockPos(2, 7, 4))),
+		helper.assertTrue(!HazardScanner.isWithinHazardBuffer(helper.getLevel(),
+						helper.absolutePos(new BlockPos(1, 5, 4))),
 				Component.literal("two blocks away must be outside the buffer"));
 		helper.succeed();
 	}
@@ -186,15 +204,8 @@ public final class CompanionParkourGameTest {
 	public void safeDropOfThreeIsJumpable(GameTestHelper helper) {
 		// Start platform at y=4 (feet y=5); gap at x=1..2; landing floor at y=1
 		// (a three-block drop) at x=3.
+		clearArea(helper, 0, 3, 3, 5);
 		helper.setBlock(new BlockPos(0, 4, 4), Blocks.STONE);
-		for (int x = 1; x <= 2; x++) {
-			for (int y = 1; y <= 4; y++) {
-				helper.setBlock(new BlockPos(x, y, 4), Blocks.AIR);
-			}
-		}
-		for (int y = 2; y <= 4; y++) {
-			helper.setBlock(new BlockPos(3, y, 4), Blocks.AIR);
-		}
 		helper.setBlock(new BlockPos(3, 1, 4), Blocks.STONE);
 
 		BlockPos feet = helper.absolutePos(new BlockPos(0, 5, 4));
@@ -210,12 +221,8 @@ public final class CompanionParkourGameTest {
 		// Same course, but the only landing floor sits at y=0 — below the
 		// four-block scan depth (feet y=5 scans y=5..1), so the drop reads as
 		// void and no jump may be offered.
+		clearArea(helper, 0, 4, 3, 5);
 		helper.setBlock(new BlockPos(0, 4, 4), Blocks.STONE);
-		for (int x = 1; x <= 4; x++) {
-			for (int y = 1; y <= 4; y++) {
-				helper.setBlock(new BlockPos(x, y, 4), Blocks.AIR);
-			}
-		}
 		helper.setBlock(new BlockPos(3, 0, 4), Blocks.STONE);
 
 		BlockPos feet = helper.absolutePos(new BlockPos(0, 5, 4));
@@ -227,22 +234,22 @@ public final class CompanionParkourGameTest {
 
 	@GameTest(maxTicks = 60)
 	public void landingInWaterIsAllowed(GameTestHelper helper) {
-		// Lane at z=8: gap at x=1..2, water column at x=3 (surface at y=4,
+		// Lane at z=6: gap at x=1..2, water column at x=3 (surface at y=4,
 		// one block below the feet level) — water forgives the depth.
-		helper.setBlock(new BlockPos(0, 4, 8), Blocks.STONE);
-		for (int x = 1; x <= 2; x++) {
-			for (int y = 1; y <= 4; y++) {
-				helper.setBlock(new BlockPos(x, y, 8), Blocks.AIR);
-			}
-		}
+		clearArea(helper, 0, 3, 6, 6);
+		helper.setBlock(new BlockPos(0, 4, 6), Blocks.STONE);
 		for (int y = 1; y <= 4; y++) {
-			helper.setBlock(new BlockPos(3, y, 8), Blocks.WATER);
+			helper.setBlock(new BlockPos(3, y, 6), Blocks.WATER);
 		}
 
-		BlockPos feet = helper.absolutePos(new BlockPos(0, 5, 8));
+		BlockPos feet = helper.absolutePos(new BlockPos(0, 5, 6));
+		System.out.println("[phase1-debug] water feet=" + feet
+				+ " col0=" + columnDump(helper, 0, 6)
+				+ " col1=" + columnDump(helper, 1, 6)
+				+ " col3=" + columnDump(helper, 3, 6));
 		HazardScanner.GapResult gap = HazardScanner.scanGap(helper.getLevel(), feet, new Vec3(1.0, 0.0, 0.0));
 		helper.assertTrue(gap.jump(), Component.literal("landing in water should be allowed, got " + gap));
-		helper.assertTrue(gap.landing().getY() == helper.absolutePos(new BlockPos(3, 5, 8)).getY(),
+		helper.assertTrue(gap.landing().getY() == helper.absolutePos(new BlockPos(3, 5, 6)).getY(),
 				Component.literal("water landing should sit at the surface column, got " + gap.landing()));
 		helper.succeed();
 	}

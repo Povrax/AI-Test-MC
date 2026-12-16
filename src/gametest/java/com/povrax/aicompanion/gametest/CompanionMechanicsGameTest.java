@@ -66,12 +66,13 @@ public final class CompanionMechanicsGameTest {
 
 	@GameTest(maxTicks = 60)
 	public void gapScannerSeesTwoBlockGap(GameTestHelper helper) {
-		// Stone walkway at y=2 with a two-block hole at x=1,2 (cleared down to y=0).
+		// Stone walkway at y=2 with a two-block hole at x=1,2 (cleared down to y=-1,
+		// below the world surface that sits right under the structure).
 		for (int x = -2; x <= 6; x++) {
 			helper.setBlock(new BlockPos(x, 2, 4), Blocks.STONE);
 		}
 		for (int x = 1; x <= 2; x++) {
-			for (int y = 0; y <= 2; y++) {
+			for (int y = -1; y <= 2; y++) {
 				helper.setBlock(new BlockPos(x, y, 4), Blocks.AIR);
 			}
 		}
