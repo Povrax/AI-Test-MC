@@ -1,0 +1,106 @@
+package com.povrax.aicompanion.ai.cookie;
+
+import java.util.EnumSet;
+
+import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
+import com.povrax.aicompanion.ai.locomotion.ParkourDriver;
+import com.povrax.aicompanion.entity.CompanionEntity;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.ai.goal.Goal;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * Fetches a dropped test cookie: runs at priority2 (between sit and follow)
+ * with MOVE|LOOK only, so an active combat goal (priority4) always wins.
+ * Navigation goes through the standard path first and falls back to the
+ * {@link ParkourDriver} parkour planner, mirroring {@code CompanionFollowGoal}.
+ */
+public final class CookieFetchGoal extends Goal {
+	private static final double WALK_SPEED = 1.0;
+	private static final double SPRINT_SPEED = 1.3;
+	private static final double REACHED_DISTANCE = 1.5;
+
+	private final CompanionEntity companion;
+	private final CompanionDebugTracker tracker;
+	private ItemEntity cookie;
+	private int timeToRecalcPath;
+
+	public CookieFetchGoal(CompanionEntity companion, CompanionDebugTracker tracker) {
+		this.companion = companion;
+		this.tracker = tracker;
+		this.setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK));
+	}
+
+	@Override
+	public boolean requiresUpdateEveryTick() {
+		return true;
+	}
+
+	@Override
+	public boolean canUse() {
+		if (this.companion.isOrderedToSit()) {
+			return false;
+		}
+		this.cookie = TestCookie.findNearby(this.companion.level(), this.companion.blockPosition(),
+				TestCookie.DETECTION_RADIUS);
+		return this.cookie != null;
+	}
+
+	@Override
+	public boolean canContinueToUse() {
+		return this.cookie != null && this.cookie.isAlive() && TestCookie.isTestCookie(this.cookie.getItem());
+	}
+
+	@Override
+	public void start() {
+		this.timeToRecalcPath = 0;
+		this.tracker.record(this.companion.tickCount, "cookie", "chasing test cookie");
+	}
+
+	@Override
+	public void stop() {
+		this.cookie = null;
+		this.timeToRecalcPath = 0;
+		this.companion.getNavigation().stop();
+	}
+
+	@Override
+	public void tick() {
+		if (this.cookie == null || !this.cookie.isAlive()) {
+			return;
+		}
+		this.companion.getLookControl().setLookAt(this.cookie, 10.0F, this.companion.getMaxHeadXRot());
+		BlockPos destination = this.cookie.blockPosition();
+		Vec3 delta = new Vec3(destination.getX() + 0.5 - this.companion.getX(),
+				0.0, destination.getZ() + 0.5 - this.companion.getZ());
+		double distance = Math.sqrt(delta.x * delta.x + delta.z * delta.z);
+
+		if (distance <= REACHED_DISTANCE
+				&& Math.abs(destination.getY() + 0.5 - this.companion.getY()) <= REACHED_DISTANCE + 0.5) {
+			this.cookie.discard();
+			this.tracker.record(this.companion.tickCount, "cookie", "cookie collected");
+			return;
+		}
+
+		boolean sprinting = distance > 6.0;
+		double speed = sprinting ? SPRINT_SPEED : WALK_SPEED;
+		this.companion.setSprinting(sprinting);
+		this.tracker.setSpeedMode(sprinting ? "sprint" : "walk");
+
+		if (--this.timeToRecalcPath <= 0) {
+			this.timeToRecalcPath = 10;
+			this.tracker.setPhase("fetch/cookie", destination.getX() + 0.5, destination.getY(),
+					destination.getZ() + 0.5);
+			if (!this.companion.getNavigation().moveTo(destination.getX() + 0.5, destination.getY(),
+					destination.getZ() + 0.5, speed)) {
+				ParkourDriver.Result result = ParkourDriver.execute(this.companion, destination, speed, this.tracker);
+				if (result == ParkourDriver.Result.FAILED) {
+					this.tracker.record(this.companion.tickCount, "path",
+							"no path to cookie at " + destination.toShortString());
+				}
+			}
+		}
+	}
+}

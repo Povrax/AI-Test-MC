@@ -9,6 +9,7 @@ import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.context.CommandContext;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.povrax.aicompanion.ai.CompanionBrain;
+import com.povrax.aicompanion.ai.cookie.TestCookie;
 import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
 import com.povrax.aicompanion.entity.CompanionEmote;
 import com.povrax.aicompanion.entity.CompanionEntity;
@@ -24,6 +25,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.item.ItemStack;
 
 /**
  * {@code /companion ...}: summon a companion, talk to it, make it emote, change
@@ -62,7 +64,9 @@ public final class CompanionCommand {
 				.then(Commands.literal("sit").executes(CompanionCommand::sit))
 				.then(Commands.literal("status").executes(CompanionCommand::status))
 				.then(Commands.literal("debug")
-						.then(Commands.literal("dump").executes(CompanionCommand::debugDump))));
+						.then(Commands.literal("dump").executes(CompanionCommand::debugDump)))
+				.then(Commands.literal("test")
+						.then(Commands.literal("cookie").executes(CompanionCommand::testCookie))));
 	}
 
 	private static int summon(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
@@ -218,5 +222,23 @@ public final class CompanionCommand {
 					String.valueOf(error.getMessage())));
 			return 0;
 		}
+	}
+
+	/**
+	 * {@code /companion test cookie}: hands the player a glint-enchanted test
+	 * cookie. Dropping it within 32 blocks of the companion makes it abandon
+	 * following and path (or parkour) to the cookie's exact block position.
+	 */
+	private static int testCookie(CommandContext<CommandSourceStack> context) throws CommandSyntaxException {
+		CommandSourceStack source = context.getSource();
+		ServerPlayer player = source.getPlayerOrException();
+		ItemStack stack = TestCookie.create();
+		if (!player.getInventory().add(stack)) {
+			source.sendFailure(Component.translatable("companion.aicompanion.test_cookie_full"));
+			return 0;
+		}
+		player.inventoryMenu.sendAllDataToRemote();
+		source.sendSuccess(() -> Component.translatable("companion.aicompanion.test_cookie"), false);
+		return 1;
 	}
 }

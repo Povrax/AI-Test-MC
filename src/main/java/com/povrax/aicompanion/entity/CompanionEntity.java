@@ -6,9 +6,11 @@ import org.jspecify.annotations.Nullable;
 
 import com.povrax.aicompanion.AICompanion;
 import com.povrax.aicompanion.ai.combat.CompanionCombatGoal;
+import com.povrax.aicompanion.ai.cookie.CookieFetchGoal;
 import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
 import com.povrax.aicompanion.ai.follow.CompanionFollowGoal;
 import com.povrax.aicompanion.ai.locomotion.CompanionLocomotion;
+import com.povrax.aicompanion.ai.locomotion.ParkourRoute;
 import com.povrax.aicompanion.registry.ModEntities;
 
 import net.minecraft.network.chat.Component;
@@ -52,6 +54,7 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.ServerLevelAccessor;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
+import net.minecraft.world.phys.Vec3;
 
 /**
  * The AI Companion: a friendly, tamable humanoid buddy that chats, emotes with
@@ -81,8 +84,41 @@ public class CompanionEntity extends TamableAnimal {
 	/** Post-tick parkour layer: gap jumps, narrow-bridge balancing, hazard sampling. */
 	private final CompanionLocomotion locomotion = new CompanionLocomotion();
 
+	/** Active multi-hop parkour route driven by the follow/fetch goals, or null. */
+	private ParkourRoute parkourRoute;
+
+	/** Earliest tick a new parkour plan may be attempted after a failure. */
+	private int parkourRetryUntil;
+
 	public CompanionEntity(EntityType<? extends CompanionEntity> type, Level level) {
 		super(type, level);
+	}
+
+	/** Active parkour route driven by the follow/fetch goals, or null. */
+	public ParkourRoute getParkourRoute() {
+		return this.parkourRoute;
+	}
+
+	public void setParkourRoute(ParkourRoute route) {
+		this.parkourRoute = route;
+	}
+
+	public int getParkourRetryUntil() {
+		return this.parkourRetryUntil;
+	}
+
+	public void setParkourRetryUntil(int tick) {
+		this.parkourRetryUntil = tick;
+	}
+
+	/** True when a parkour hop can be launched right now (cooldowns clear). */
+	public boolean canLaunchParkour() {
+		return this.locomotion.canLaunch();
+	}
+
+	/** Launches a momentum parkour hop along {@code heading}. */
+	public void launchParkourJump(Vec3 heading) {
+		this.locomotion.launch(this, heading);
 	}
 
 	public CompanionDebugTracker getDebugTracker() {
@@ -129,6 +165,7 @@ public class CompanionEntity extends TamableAnimal {
 	protected void registerGoals() {
 		this.goalSelector.addGoal(0, new FloatGoal(this));
 		this.goalSelector.addGoal(1, new SitWhenOrderedToGoal(this));
+		this.goalSelector.addGoal(2, new CookieFetchGoal(this, this.debugTracker));
 		this.goalSelector.addGoal(2, new TemptGoal(this, 1.1,
 				stack -> stack.is(Items.GOLDEN_APPLE) || stack.is(Items.COOKIE), false));
 		this.goalSelector.addGoal(3, new CompanionFollowGoal(this, 6.0F, 2.0F));

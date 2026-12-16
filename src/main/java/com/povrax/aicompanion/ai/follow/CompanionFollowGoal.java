@@ -3,6 +3,7 @@ package com.povrax.aicompanion.ai.follow;
 import java.util.EnumSet;
 
 import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
+import com.povrax.aicompanion.ai.locomotion.ParkourDriver;
 import com.povrax.aicompanion.entity.CompanionEntity;
 
 import net.minecraft.world.entity.LivingEntity;
@@ -16,16 +17,18 @@ import org.jspecify.annotations.Nullable;
  *
  * <ul>
  *   <li><b>&gt; 6 blocks</b> from the owner → sprint ({@code setSprinting(true)},
- *       navigation speed 1.55);</li>
+ *       navigation speed 1.3 — vanilla player sprint cap);</li>
  *   <li><b>≤ 4 blocks</b> → walk (speed 1.0); the band in between keeps the
  *       previous mode (hysteresis, no flickering);</li>
- *   <li>failed path computations are written to the debug tracker so
- *       {@code /companion debug dump} shows pathfinding trouble.</li>
+ *   <li>failed path computations fall back to the {@link ParkourDriver}
+ *       multi-hop parkour planner before giving up, and every decision is
+ *       written to the debug tracker.</li>
  * </ul>
  */
 public class CompanionFollowGoal extends Goal {
-	private static final double WALK_SPEED = 1.0;
-	private static final double SPRINT_SPEED = 1.55;
+	public static final double WALK_SPEED = 1.0;
+	/** Vanilla player sprint speed cap — the companion never exceeds it. */
+	public static final double SPRINT_SPEED = 1.3;
 	private static final double SPRINT_START_DISTANCE = 6.0;
 	private static final double WALK_DISTANCE = 4.0;
 
@@ -56,6 +59,8 @@ public class CompanionFollowGoal extends Goal {
 			return false;
 		}
 		if (this.companion.distanceToSqr(owner) < (double) this.startDistance * this.startDistance) {
+			// Close enough: drop any in-flight parkour route.
+			this.companion.setParkourRoute(null);
 			return false;
 		}
 		this.owner = owner;
@@ -64,9 +69,14 @@ public class CompanionFollowGoal extends Goal {
 
 	@Override
 	public boolean canContinueToUse() {
-		return this.owner != null
-				&& !this.navigation.isDone()
-				&& !this.companion.unableToMoveToOwner()
+		if (this.owner == null || this.companion.unableToMoveToOwner()) {
+			return false;
+		}
+		if (this.companion.getParkourRoute() != null) {
+			// Keep driving the parkour route even while navigation idles.
+			return true;
+		}
+		return !this.navigation.isDone()
 				&& this.companion.distanceToSqr(this.owner) > (double) this.stopDistance * this.stopDistance;
 	}
 
@@ -106,11 +116,30 @@ public class CompanionFollowGoal extends Goal {
 
 		this.companion.getLookControl().setLookAt(owner, 10.0F, this.companion.getMaxHeadXRot());
 
+		// Active parkour route: execute every tick until arrival or failure.
+		if (this.companion.getParkourRoute() != null) {
+			double routeDistance = this.companion.distanceTo(owner);
+			this.sprinting = this.sprinting ? routeDistance > WALK_DISTANCE : routeDistance > SPRINT_START_DISTANCE;
+			double routeSpeed = this.sprinting ? SPRINT_SPEED : WALK_SPEED;
+			this.companion.setSprinting(this.sprinting);
+			tracker.setSpeedMode(this.sprinting ? "sprint" : "walk");
+			tracker.setPhase("follow/parkour", owner.getX(), owner.getY(), owner.getZ());
+
+			ParkourDriver.Result routeResult = ParkourDriver.execute(this.companion, owner.blockPosition(),
+					routeSpeed, tracker);
+			if (routeResult == ParkourDriver.Result.IN_PROGRESS) {
+				return;
+			}
+			// ARRIVED or FAILED: fall through to the vanilla attempt below.
+			this.timeToRecalcPath = 0;
+		}
+
 		if (--this.timeToRecalcPath <= 0) {
 			this.timeToRecalcPath = this.adjustedTickDelay(10);
 			double distance = this.companion.distanceTo(owner);
 
 			// Hysteresis: sprint only beyond 6 blocks, walk only within 4.
+			// Speeds are capped to vanilla player physics (walk 1.0, sprint 1.3).
 			this.sprinting = this.sprinting ? distance > WALK_DISTANCE : distance > SPRINT_START_DISTANCE;
 			double speed = this.sprinting ? SPRINT_SPEED : WALK_SPEED;
 			this.companion.setSprinting(this.sprinting);
@@ -119,8 +148,13 @@ public class CompanionFollowGoal extends Goal {
 					owner.getX(), owner.getY(), owner.getZ());
 
 			if (!this.navigation.moveTo(owner, speed)) {
-				tracker.record(this.companion.tickCount, "path",
-						"no path to owner at " + owner.blockPosition().toShortString());
+				// Vanilla pathing failed: hand the destination to the parkour planner.
+				ParkourDriver.Result result = ParkourDriver.execute(this.companion, owner.blockPosition(),
+						speed, tracker);
+				if (result == ParkourDriver.Result.FAILED) {
+					tracker.record(this.companion.tickCount, "path",
+							"no path to owner at " + owner.blockPosition().toShortString());
+				}
 			}
 		}
 	}

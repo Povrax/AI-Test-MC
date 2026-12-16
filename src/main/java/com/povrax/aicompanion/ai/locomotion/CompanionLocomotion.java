@@ -5,6 +5,7 @@ import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
 import com.povrax.aicompanion.entity.CompanionEntity;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -38,14 +39,19 @@ public final class CompanionLocomotion {
 	private int airBoostTicks = 0;
 	private int jumpCooldown = 0;
 	private int hazardScanCooldown = 0;
+	private int lastWaterRecord = -1000;
+	private int landingWaitTicks = 0;
 	private Vec3 boostHeading = Vec3.ZERO;
 	private boolean wasNarrow = false;
+	private boolean awaitingLanding = false;
+	private boolean leftGroundAfterLaunch = false;
 
 	public void tick(CompanionEntity companion) {
 		try {
 			if (!companion.isAlive() || companion.isOrderedToSit()) {
 				this.airBoostTicks = 0;
 				this.wasNarrow = false;
+				this.awaitingLanding = false;
 				return;
 			}
 
@@ -58,11 +64,15 @@ public final class CompanionLocomotion {
 				this.jumpCooldown--;
 			}
 
+			this.applyHazardGuardrail(companion, tracker, tick);
+			this.assistWater(companion, tracker, tick);
+
 			Vec3 motion = companion.getDeltaMovement();
 			double horizontalSpeed = Math.sqrt(motion.x * motion.x + motion.z * motion.z);
 			boolean moving = companion.getNavigation().isInProgress() || horizontalSpeed > 0.06;
 
-			if (companion.onGround() && this.jumpCooldown == 0 && this.airBoostTicks == 0 && moving) {
+			if (companion.onGround() && this.jumpCooldown == 0 && this.airBoostTicks == 0
+					&& !this.awaitingLanding && moving) {
 				Vec3 heading = pickHeading(companion, motion, horizontalSpeed);
 				BlockPos feet = companion.blockPosition();
 
@@ -89,8 +99,36 @@ public final class CompanionLocomotion {
 		}
 	}
 
-	/** Keeps the parkour momentum alive while airborne. */
+	/**
+	 * Keeps the parkour momentum alive while airborne and applies the landing
+	 * brake: on the first grounded tick after a launch, horizontal velocity is
+	 * damped to 0.2× so the companion does not overshoot the landing block.
+	 */
 	private void maintainAirBoost(CompanionEntity companion) {
+		if (this.awaitingLanding) {
+			if (companion.onGround()) {
+				if (this.leftGroundAfterLaunch) {
+					Vec3 motion = companion.getDeltaMovement();
+					companion.setDeltaMovement(motion.x * 0.2, motion.y, motion.z * 0.2);
+					companion.syncMotion();
+					this.awaitingLanding = false;
+					this.landingWaitTicks = 0;
+					this.airBoostTicks = 0;
+					companion.getDebugTracker().record(companion.tickCount, "parkour", "landing brake (0.2x)");
+					return;
+				}
+				// Launch has not left the ground yet: keep waiting, but give up
+				// after a few ticks so a blocked launch cannot wedge the layer.
+				if (++this.landingWaitTicks > 10) {
+					this.awaitingLanding = false;
+					this.landingWaitTicks = 0;
+					this.airBoostTicks = 0;
+				}
+			} else {
+				this.leftGroundAfterLaunch = true;
+				this.landingWaitTicks = 0;
+			}
+		}
 		if (this.airBoostTicks <= 0) {
 			return;
 		}
@@ -105,12 +143,67 @@ public final class CompanionLocomotion {
 		companion.syncMotion();
 	}
 
-	private void launch(CompanionEntity companion, Vec3 heading) {
+	/** True when a parkour hop can be launched right now. */
+	public boolean canLaunch() {
+		return !this.awaitingLanding && this.jumpCooldown <= 0 && this.airBoostTicks <= 0;
+	}
+
+	/** Launches a momentum hop along {@code heading}; arms the landing brake. */
+	public void launch(CompanionEntity companion, Vec3 heading) {
 		companion.setDeltaMovement(heading.x * JUMP_FORWARD_SPEED, JUMP_POWER, heading.z * JUMP_FORWARD_SPEED);
 		companion.syncMotion();
 		this.boostHeading = new Vec3(heading.x, 0.0, heading.z);
 		this.airBoostTicks = AIR_BOOST_TICKS;
 		this.jumpCooldown = JUMP_COOLDOWN_TICKS;
+		this.awaitingLanding = true;
+		this.leftGroundAfterLaunch = false;
+		this.landingWaitTicks = 0;
+	}
+
+	/**
+	 * Universal hazard guardrail: when the companion stands inside the
+	 * {@link HazardScanner#HAZARD_CLEARANCE} buffer of lava/fire/cactus/magma,
+	 * a push vector shoves it back out — no matter which goal is driving.
+	 */
+	private void applyHazardGuardrail(CompanionEntity companion, CompanionDebugTracker tracker, int tick) {
+		Vec3 push = HazardScanner.hazardRepulsion(companion.level(), companion.blockPosition());
+		if (push.lengthSqr() < 1.0E-8) {
+			return;
+		}
+		Vec3 motion = companion.getDeltaMovement();
+		companion.setDeltaMovement(motion.x + push.x, motion.y, motion.z + push.z);
+		companion.syncMotion();
+		tracker.record(tick, "parkour", "hazard guardrail push");
+	}
+
+	/**
+	 * Water assists: dive toward a submerged target, and jump upward out of the
+	 * water when colliding with land while swimming toward the target/owner.
+	 */
+	private void assistWater(CompanionEntity companion, CompanionDebugTracker tracker, int tick) {
+		LivingEntity target = companion.getTarget();
+		if (target != null && target.isUnderWater() && companion.isInWater()) {
+			Vec3 dive = WaterAssist.diveVelocity(companion.position(), target.position());
+			if (dive.lengthSqr() > 1.0E-6) {
+				companion.setDeltaMovement(dive);
+				companion.syncMotion();
+				if (tick - this.lastWaterRecord >= 20) {
+					this.lastWaterRecord = tick;
+					tracker.record(tick, "water", "diving toward submerged target");
+				}
+			}
+		}
+		boolean hasDestination = target != null
+				|| (companion.getOwner() != null && companion.distanceTo(companion.getOwner()) < 24.0);
+		if (WaterAssist.shouldClimb(companion.isInWater(), companion.horizontalCollision, hasDestination)) {
+			Vec3 motion = companion.getDeltaMovement();
+			companion.setDeltaMovement(motion.x, WaterAssist.SHORE_CLIMB_POWER, motion.z);
+			companion.syncMotion();
+			if (tick - this.lastWaterRecord >= 20) {
+				this.lastWaterRecord = tick;
+				tracker.record(tick, "water", "shore climb (0.42 Y)");
+			}
+		}
 	}
 
 	/** Slows the companion and steers it to the centre of a one-block path. */
@@ -124,7 +217,8 @@ public final class CompanionLocomotion {
 		double centerZ = floor.getZ() + 0.5;
 		double nudgeX = clamp(centerX - companion.getX(), -0.08, 0.08);
 		double nudgeZ = clamp(centerZ - companion.getZ(), -0.08, 0.08);
-		companion.setDeltaMovement(motion.x * 0.8 + nudgeX, motion.y, motion.z * 0.8 + nudgeZ);
+		// Bridge mode: hard cap horizontal speed at 0.3× and hug the centre line.
+		companion.setDeltaMovement(motion.x * 0.3 + nudgeX, motion.y, motion.z * 0.3 + nudgeZ);
 		companion.syncMotion();
 	}
 

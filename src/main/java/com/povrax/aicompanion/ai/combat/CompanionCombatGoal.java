@@ -32,6 +32,10 @@ import net.minecraft.world.phys.Vec3;
  * </ul>
  */
 public class CompanionCombatGoal extends Goal {
+	/** Vanilla player speed caps — combat never exceeds walk 1.0 / sprint 1.3. */
+	public static final double APPROACH_SPEED = 1.3;
+	public static final double RING_SPEED = 1.0;
+	public static final double FLEE_SPEED = 1.3;
 	private static final double KITE_RING_DISTANCE = 3.8;
 	private static final double[] KITE_ANGLES = {0.0, 45.0, -45.0, 90.0, -90.0};
 	private static final int ATTACK_COOLDOWN_TICKS = 20;
@@ -154,7 +158,7 @@ public class CompanionCombatGoal extends Goal {
 			case APPROACH -> {
 				tracker.setSpeedMode("sprint");
 				this.companion.setSprinting(true);
-				this.moveToTarget(target, 1.4);
+				this.moveToTarget(target, APPROACH_SPEED);
 			}
 			case KITE -> {
 				tracker.setSpeedMode("walk");
@@ -185,7 +189,7 @@ public class CompanionCombatGoal extends Goal {
 			this.attackCooldown = ATTACK_COOLDOWN_TICKS;
 			tracker.record(tick, "attack", "struck " + target.getName().getString() + " — pulling back");
 		} else {
-			this.moveToTarget(target, 1.4);
+			this.moveToTarget(target, APPROACH_SPEED);
 		}
 	}
 
@@ -259,7 +263,7 @@ public class CompanionCombatGoal extends Goal {
 
 	private boolean moveToRingPoint(LivingEntity target, Vec3 dir, double radius) {
 		Vec3 point = target.position().add(dir.scale(radius));
-		return this.companion.getNavigation().moveTo(point.x, this.companion.getY(), point.z, 1.35);
+		return this.companion.getNavigation().moveTo(point.x, this.companion.getY(), point.z, RING_SPEED);
 	}
 
 	private void tickFlee(LivingEntity target, CompanionDebugTracker tracker, int tick) {
@@ -277,7 +281,7 @@ public class CompanionCombatGoal extends Goal {
 			for (double range : new double[] {14.0, 7.0}) {
 				BlockPos destination = origin.offset(
 						(int) Math.round(escapeDir.x * range), 0, (int) Math.round(escapeDir.z * range));
-				if (this.companion.getNavigation().moveTo(destination.getX(), destination.getY(), destination.getZ(), 1.5)) {
+					if (this.companion.getNavigation().moveTo(destination.getX(), destination.getY(), destination.getZ(), FLEE_SPEED)) {
 					reached = true;
 					if (tick - this.lastModeRecordTick >= MODE_RECORD_INTERVAL) {
 						this.lastModeRecordTick = tick;

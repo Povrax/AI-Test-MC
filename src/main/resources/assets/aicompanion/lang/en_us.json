@@ -14,6 +14,8 @@
   "companion.aicompanion.status": "%s — %s, %s, health %s, %s blocks away.",
   "companion.aicompanion.debug_dump": "Debug dump written to %s (%s decisions, %s errors).",
   "companion.aicompanion.debug_dump_failed": "Could not write debug dump: %s",
+  "companion.aicompanion.test_cookie": "Test cookie ready — drop it within 32 blocks to send your companion parkouring!",
+  "companion.aicompanion.test_cookie_full": "Inventory full — no test cookie for you.",
 
   "companion.aicompanion.toast.voice.title": "Companion Voice",
   "companion.aicompanion.toast.voice.listening": "Listening... release the key to talk.",

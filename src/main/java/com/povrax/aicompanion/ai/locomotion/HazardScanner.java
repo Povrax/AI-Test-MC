@@ -31,12 +31,16 @@ public final class HazardScanner {
 	/** Column classification: no floor within the scan depth (void). */
 	private static final int COLUMN_VOID = Integer.MAX_VALUE;
 	/** Deepest floor a parkour jump may land on, relative to the current floor. */
-	private static final int MAX_LANDING_DROP = 2;
+	private static final int MAX_LANDING_DROP = 3;
 	private static final int MAX_LANDING_RISE = 1;
 	/** Maximum number of dangerous blocks (gap length) the companion may jump across. */
 	private static final int MAX_GAP = 3;
 	/** How far ahead, in blocks, gap detection looks. */
 	private static final int GAP_SCAN_DEPTH = 4;
+	/** Floor scan depth below the feet level (allows drops of up to {@link #MAX_LANDING_DROP}). */
+	private static final int FLOOR_SCAN_DEPTH = 4;
+	/** Horizontal buffer (blocks) kept around lava, fire, cactus and magma. */
+	public static final double HAZARD_CLEARANCE = 1.2;
 
 	private static final double[][] ESCAPE_DIRS = {
 			{1.0, 0.0},
@@ -85,7 +89,94 @@ public final class HazardScanner {
 		return !state.isAir() && !state.getCollisionShape(level, pos).isEmpty() && !isHazardBlock(state);
 	}
 
-	private static boolean isPassable(Level level, BlockPos pos) {
+	/**
+	 * True when the block belongs to the hard-buffered hazard set: lava, fire,
+	 * cactus or magma. These keep {@link #HAZARD_CLEARANCE} blocks of horizontal
+	 * clearance from all pathing, jump trajectories and movement impulses.
+	 */
+	public static boolean isBufferedHazardBlock(BlockState state) {
+		return state.is(Blocks.LAVA)
+				|| state.is(Blocks.FIRE)
+				|| state.is(Blocks.SOUL_FIRE)
+				|| state.is(Blocks.CACTUS)
+				|| state.is(Blocks.MAGMA_BLOCK)
+				|| state.getFluidState().is(FluidTags.LAVA);
+	}
+
+	/**
+	 * True when the horizontal distance from the centre of {@code pos} to the
+	 * nearest buffered-hazard block is below {@link #HAZARD_CLEARANCE}. The
+	 * check spans two blocks horizontally and one up/down, i.e. the column the
+	 * body occupies plus its floor.
+	 */
+	public static boolean isWithinHazardBuffer(Level level, BlockPos pos) {
+		double px = pos.getX() + 0.5;
+		double pz = pos.getZ() + 0.5;
+		for (int dx = -2; dx <= 2; dx++) {
+			for (int dz = -2; dz <= 2; dz++) {
+				for (int dy = -1; dy <= 1; dy++) {
+					BlockPos hazardPos = pos.offset(dx, dy, dz);
+					if (!isBufferedHazardBlock(level.getBlockState(hazardPos))) {
+						continue;
+					}
+					double closestX = Math.max(hazardPos.getX(), Math.min(px, hazardPos.getX() + 1.0));
+					double closestZ = Math.max(hazardPos.getZ(), Math.min(pz, hazardPos.getZ() + 1.0));
+					if (Math.hypot(px - closestX, pz - closestZ) < HAZARD_CLEARANCE) {
+						return true;
+					}
+				}
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Outward push (horizontal, magnitude ≤ 0.25) that shoves the companion back
+	 * out of a hazard buffer it has entered — the universal guardrail that keeps
+	 * ANY goal (stroll, combat, scripted) from sliding into lava or cactus.
+	 * Returns {@link Vec3#ZERO} when the position is clear.
+	 */
+	public static Vec3 hazardRepulsion(Level level, BlockPos pos) {
+		double px = pos.getX() + 0.5;
+		double pz = pos.getZ() + 0.5;
+		double pushX = 0.0;
+		double pushZ = 0.0;
+		for (int dx = -2; dx <= 2; dx++) {
+			for (int dz = -2; dz <= 2; dz++) {
+				for (int dy = -1; dy <= 1; dy++) {
+					BlockPos hazardPos = pos.offset(dx, dy, dz);
+					if (!isBufferedHazardBlock(level.getBlockState(hazardPos))) {
+						continue;
+					}
+					double closestX = Math.max(hazardPos.getX(), Math.min(px, hazardPos.getX() + 1.0));
+					double closestZ = Math.max(hazardPos.getZ(), Math.min(pz, hazardPos.getZ() + 1.0));
+					double distX = px - closestX;
+					double distZ = pz - closestZ;
+					double distance = Math.hypot(distX, distZ);
+					if (distance >= HAZARD_CLEARANCE) {
+						continue;
+					}
+					if (distance < 1.0E-4) {
+						// Standing inside the hazard block: push along +X.
+						pushX += 1.0;
+						continue;
+					}
+					double strength = (HAZARD_CLEARANCE - distance) / HAZARD_CLEARANCE;
+					pushX += distX / distance * strength;
+					pushZ += distZ / distance * strength;
+				}
+			}
+		}
+		double magnitude = Math.hypot(pushX, pushZ);
+		if (magnitude < 1.0E-4) {
+			return Vec3.ZERO;
+		}
+		double scale = Math.min(0.25, magnitude) / magnitude;
+		return new Vec3(pushX * scale, 0.0, pushZ * scale);
+	}
+
+	/** True when the block at {@code pos} is passable air/fluid and not hazardous. */
+	public static boolean isPassable(Level level, BlockPos pos) {
 		BlockState state = level.getBlockState(pos);
 		if (isHazardBlock(state)) {
 			return false;
@@ -225,6 +316,23 @@ public final class HazardScanner {
 		int gap = 0;
 		for (int i = 1; i <= GAP_SCAN_DEPTH; i++) {
 			BlockPos probe = feet.offset((int) Math.round(hx * i), 0, (int) Math.round(hz * i));
+			if (columnHasWater(level, probe, feet.getY())) {
+				if (gap == 0) {
+					// Water right ahead: just walk (or swim) in, no jump needed.
+					return GapResult.NONE;
+				}
+				if (gap <= MAX_GAP) {
+					// Landing in water: the fall is forgiven (drops into water are safe).
+					BlockPos waterLanding = probe;
+					boolean clearance = isPassable(level, waterLanding.above())
+							&& isPassable(level, waterLanding.above().above())
+							&& !isWithinHazardBuffer(level, waterLanding);
+					if (clearance) {
+						return new GapResult(true, waterLanding, gap);
+					}
+				}
+				return GapResult.NONE;
+			}
 			int floorY = classifyColumn(level, probe, feet.getY());
 			if (floorY == COLUMN_BLOCKED || floorY == COLUMN_VOID) {
 				gap++;
@@ -241,7 +349,8 @@ public final class HazardScanner {
 			if (suitable) {
 				BlockPos landing = new BlockPos(probe.getX(), floorY, probe.getZ());
 				boolean clearance = isPassable(level, landing.above())
-						&& isPassable(level, landing.above().above());
+						&& isPassable(level, landing.above().above())
+						&& !isWithinHazardBuffer(level, probe);
 				if (clearance) {
 					return new GapResult(true, landing, gap);
 				}
@@ -251,16 +360,29 @@ public final class HazardScanner {
 		return GapResult.NONE;
 	}
 
+	/** True when the column contains water anywhere between {@code feetY} and {@code feetY -4}. */
+	private static boolean columnHasWater(Level level, BlockPos column, int feetY) {
+		for (int y = feetY; y >= feetY - FLOOR_SCAN_DEPTH; y--) {
+			BlockPos pos = new BlockPos(column.getX(), y, column.getZ());
+			if (level.getFluidState(pos).is(FluidTags.WATER)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/**
 	 * Classifies the column at feet level: returns the floor Y (safe landing),
 	 * {@link #COLUMN_BLOCKED} when a hazard sits at body height or on the floor,
-	 * or {@link #COLUMN_VOID} when no floor exists within three blocks down.
+	 * or {@link #COLUMN_VOID} when no floor exists within
+	 * {@value #FLOOR_SCAN_DEPTH} blocks down (drops of up to
+	 * {@link #MAX_LANDING_DROP} are acceptable landings).
 	 */
 	private static int classifyColumn(Level level, BlockPos column, int feetY) {
 		if (isHazardBlock(level.getBlockState(column)) || isHazardBlock(level.getBlockState(column.above()))) {
 			return COLUMN_BLOCKED;
 		}
-		for (int y = feetY; y >= feetY - 3; y--) {
+		for (int y = feetY; y >= feetY - FLOOR_SCAN_DEPTH; y--) {
 			BlockPos pos = new BlockPos(column.getX(), y, column.getZ());
 			BlockState state = level.getBlockState(pos);
 			if (state.isAir()) {
