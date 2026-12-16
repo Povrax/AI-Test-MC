@@ -11,13 +11,11 @@ jobs:
         with:
           java-version: '25'
           distribution: 'microsoft'
-      - name: probe commit-back
+      - name: probe artifact
         run: |
-          set -x
           mkdir -p ci-out
-          echo "hello from ci $(date -u)" > ci-out/probe.txt
-          git -c user.name="ci-bot" -c user.email="ci-bot@users.noreply.github.com" add ci-out/probe.txt
-          git -c user.name="ci-bot" -c user.email="ci-bot@users.noreply.github.com" commit -m "ci probe [ci-skip]" || true
-          git push origin HEAD:${GITHUB_REF_NAME} || echo "PUSH FAILED"
-      - name: finish
-        run: echo done
+          echo "artifact probe $(date -u)" > ci-out/probe.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: probe
+          path: ci-out/probe.txt
