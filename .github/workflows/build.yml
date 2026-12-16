@@ -16,6 +16,7 @@ jobs:
         with:
           java-version: '25'
           distribution: 'microsoft'
+          cache: 'gradle'
       - name: chmod gradlew
         run: chmod +x ./gradlew
       - name: build
