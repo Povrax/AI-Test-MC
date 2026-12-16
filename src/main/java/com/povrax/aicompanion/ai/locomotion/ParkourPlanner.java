@@ -177,10 +177,10 @@ public final class ParkourPlanner {
 				}
 				BlockPos landing = new BlockPos(column.getX(), floorY + 1, column.getZ());
 				int gain = landing.getY() - from.getY();
-				if (gain > MAX_LANDING_RISE) {
+				if (gain > HazardScanner.MAX_LANDING_RISE) {
 					continue;
 				}
-				if (span == 1 && gain != MAX_LANDING_RISE) {
+				if (span == 1 && gain != HazardScanner.MAX_LANDING_RISE) {
 					// Adjacent columns that are flat or lower are walk edges.
 					continue;
 				}
