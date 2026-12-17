@@ -168,9 +168,11 @@ public class CompanionPhase4AGameTest {
 		zombie.setNoAi(true);
 		companion.setTarget(zombie);
 
+		BlockPos from = helper.absolutePos(new BlockPos(1, 1, 4));
+		BlockPos to = helper.absolutePos(new BlockPos(7, 1, 4));
 		helper.assertTrue(HazardScanner.isLavaBarrierBetween(helper.getLevel(),
-				helper.absolutePos(new BlockPos(1, 1, 4)).getCenter(),
-				helper.absolutePos(new BlockPos(7, 1, 4)).getCenter()),
+				new Vec3(from.getX() + 0.5, from.getY() + 0.5, from.getZ() + 0.5),
+				new Vec3(to.getX() + 0.5, to.getY() + 0.5, to.getZ() + 0.5)),
 				"lava must sit between the two islands");
 
 		helper.runAfterDelay(40, () -> {
