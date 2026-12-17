@@ -37,11 +37,12 @@ public final class CompanionSpeeds {
 	/**
 	 * Navigation modifier used while sprinting. Combined with the 1.25x
 	 * attribute multiplier on the 0.3 base attribute this yields a movement
-	 * product of {@code 0.912 * 1.25 * 0.3 = 0.342} — the calibrated match
-	 * for the vanilla player sprint (~5.61 m/s). Recalibrate from the speed
-	 * GameTest with {@code newNav = oldNav * sqrt(target / measured)}.
+	 * product of {@code 0.733 * 1.25 * 0.3 = 0.275}. Calibrated empirically
+	 * from the speed GameTest (steady-state8.66 m/s at nav 0.912 → scale by
+	 * {@code sqrt(target / measured)}); re-apply the same formula if the
+	 * measured window drifts.
 	 */
-	public static final double SPRINT_NAV = 0.912;
+	public static final double SPRINT_NAV = 0.733;
 
 	/** Sprinting kicks in beyond this distance from the destination. */
 	public static final double SPRINT_START_DISTANCE = 6.0;

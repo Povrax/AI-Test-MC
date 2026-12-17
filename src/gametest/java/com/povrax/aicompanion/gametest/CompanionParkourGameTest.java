@@ -524,16 +524,18 @@ public final class CompanionParkourGameTest {
 							+ (companion.getX() - startX) + " blocks"));
 		});
 		helper.runAfterDelay(40, () -> {
-			// One full second (20 ticks) of steady-state travel.
-			double lateRate = companion.getX() - sampleX[1];
+			// Primary window: ticks8-18 (steady state before any parkour
+			// landing brake can contaminate it). Late window is reported.
 			double earlyRate = (sampleX[1] - sampleX[0]) / 0.5; // m/s over ticks8-18
+			double lateRate = companion.getX() - sampleX[1];
 			helper.assertTrue(CompanionSpeeds.hasSprintModifier(companion),
 					Component.literal("sprint modifier must stay applied through the window"));
-			helper.assertTrue(lateRate >= 4.9 && lateRate <= 6.3,
+			helper.assertTrue(earlyRate >= 4.9 && earlyRate <= 6.3,
 					Component.literal("sprint must match the vanilla player's ~5.6 m/s, measured "
-							+ lateRate + " m/s (early=" + earlyRate + " m/s, y="
-							+ companion.getY() + ", navDone="
-							+ companion.getNavigation().isDone() + ")"));
+							+ earlyRate + " m/s (late=" + lateRate + ", y="
+							+ companion.getY() + ", vy=" + companion.getDeltaMovement().y
+							+ ", navDone=" + companion.getNavigation().isDone()
+							+ ")\ntracker:\n" + companion.getDebugTracker().tailText(8)));
 			helper.succeed();
 		});
 	}
