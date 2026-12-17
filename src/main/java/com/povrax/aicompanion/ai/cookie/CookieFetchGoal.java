@@ -24,14 +24,22 @@ public final class CookieFetchGoal extends Goal {
 	private static final double REACHED_DISTANCE = 1.5;
 
 	private final CompanionEntity companion;
-	private final CompanionDebugTracker tracker;
 	private ItemEntity cookie;
 	private int timeToRecalcPath;
 
-	public CookieFetchGoal(CompanionEntity companion, CompanionDebugTracker tracker) {
+	public CookieFetchGoal(CompanionEntity companion) {
 		this.companion = companion;
-		this.tracker = tracker;
 		this.setFlags(EnumSet.of(Flag.MOVE, Flag.LOOK));
+	}
+
+	/**
+	 * Resolved at call time: goals are constructed from the {@code Mob}
+	 * constructor via {@code registerGoals()}, which runs BEFORE this entity's
+	 * field initializers — a tracker captured in the constructor would be null
+	 * and every record would throw an NPE that freezes the goal selector.
+	 */
+	private CompanionDebugTracker tracker() {
+		return this.companion.getDebugTracker();
 	}
 
 	@Override
@@ -57,7 +65,7 @@ public final class CookieFetchGoal extends Goal {
 	@Override
 	public void start() {
 		this.timeToRecalcPath = 0;
-		this.tracker.record(this.companion.tickCount, "cookie", "chasing test cookie");
+		this.tracker().record(this.companion.tickCount, "cookie", "chasing test cookie");
 	}
 
 	@Override
@@ -81,24 +89,24 @@ public final class CookieFetchGoal extends Goal {
 		if (distance <= REACHED_DISTANCE
 				&& Math.abs(destination.getY() + 0.5 - this.companion.getY()) <= REACHED_DISTANCE + 0.5) {
 			this.cookie.discard();
-			this.tracker.record(this.companion.tickCount, "cookie", "cookie collected");
+			this.tracker().record(this.companion.tickCount, "cookie", "cookie collected");
 			return;
 		}
 
 		boolean sprinting = distance > 6.0;
 		double speed = sprinting ? SPRINT_SPEED : WALK_SPEED;
 		CompanionSpeeds.setSprinting(this.companion, sprinting);
-		this.tracker.setSpeedMode(sprinting ? "sprint" : "walk");
+		this.tracker().setSpeedMode(sprinting ? "sprint" : "walk");
 
 		if (--this.timeToRecalcPath <= 0) {
 			this.timeToRecalcPath = 10;
-			this.tracker.setPhase("fetch/cookie", destination.getX() + 0.5, destination.getY(),
+			this.tracker().setPhase("fetch/cookie", destination.getX() + 0.5, destination.getY(),
 					destination.getZ() + 0.5);
 			if (!this.companion.getNavigation().moveTo(destination.getX() + 0.5, destination.getY(),
 					destination.getZ() + 0.5, speed)) {
-				ParkourDriver.Result result = ParkourDriver.execute(this.companion, destination, speed, this.tracker);
+				ParkourDriver.Result result = ParkourDriver.execute(this.companion, destination, speed, this.tracker());
 				if (result == ParkourDriver.Result.FAILED) {
-					this.tracker.record(this.companion.tickCount, "path",
+					this.tracker().record(this.companion.tickCount, "path",
 							"no path to cookie at " + destination.toShortString());
 				}
 			}

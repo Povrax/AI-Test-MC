@@ -32,14 +32,22 @@ public final class CompanionTemptGoal extends Goal {
 	private static final double CONTINUE_RANGE = 32.0;
 
 	private final CompanionEntity companion;
-	private final CompanionDebugTracker tracker;
 	private ServerPlayer player;
 	private int timeToRecalcPath;
 
-	public CompanionTemptGoal(CompanionEntity companion, CompanionDebugTracker tracker) {
+	public CompanionTemptGoal(CompanionEntity companion) {
 		this.companion = companion;
-		this.tracker = tracker;
 		this.setFlags(EnumSet.of(Goal.Flag.MOVE, Goal.Flag.LOOK));
+	}
+
+	/**
+	 * Resolved at call time: goals are constructed from the {@code Mob}
+	 * constructor via {@code registerGoals()}, which runs BEFORE this entity's
+	 * field initializers — a tracker captured in the constructor would be null
+	 * and every record would throw an NPE that freezes the goal selector.
+	 */
+	private CompanionDebugTracker tracker() {
+		return this.companion.getDebugTracker();
 	}
 
 	@Override
@@ -89,7 +97,7 @@ public final class CompanionTemptGoal extends Goal {
 	@Override
 	public void start() {
 		this.timeToRecalcPath = 0;
-		this.tracker.record(this.companion.tickCount, "tempt", "smelled held food");
+		this.tracker().record(this.companion.tickCount, "tempt", "smelled held food");
 	}
 
 	@Override
@@ -98,7 +106,7 @@ public final class CompanionTemptGoal extends Goal {
 		this.timeToRecalcPath = 0;
 		this.companion.getNavigation().stop();
 		CompanionSpeeds.setSprinting(this.companion, false);
-		this.tracker.setSpeedMode("idle");
+		this.tracker().setSpeedMode("idle");
 	}
 
 	@Override
@@ -114,16 +122,16 @@ public final class CompanionTemptGoal extends Goal {
 		double speed = sprinting ? CompanionSpeeds.SPRINT_NAV : CompanionSpeeds.WALK_NAV;
 		// Un-tamed companions sprint too — the tempt chase never checks tame state.
 		CompanionSpeeds.setSprinting(this.companion, sprinting);
-		this.tracker.setSpeedMode(sprinting ? "sprint" : "walk");
+		this.tracker().setSpeedMode(sprinting ? "sprint" : "walk");
 
 		if (--this.timeToRecalcPath <= 0) {
 			this.timeToRecalcPath = this.adjustedTickDelay(10);
-			this.tracker.setPhase("tempt/chase", player.getX(), player.getY(), player.getZ());
+			this.tracker().setPhase("tempt/chase", player.getX(), player.getY(), player.getZ());
 			if (!this.companion.getNavigation().moveTo(player, speed)) {
 				ParkourDriver.Result result = ParkourDriver.execute(this.companion, player.blockPosition(),
-						speed, this.tracker);
+						speed, this.tracker());
 				if (result == ParkourDriver.Result.FAILED) {
-					this.tracker.record(this.companion.tickCount, "path",
+					this.tracker().record(this.companion.tickCount, "path",
 							"no path to tempted player at " + player.blockPosition().toShortString());
 				}
 			}
