@@ -75,6 +75,15 @@ public final class WaterAssist {
 	}
 
 	/**
+	 * True when the companion should hop up onto land: swimming, physically
+	 * colliding with a block, and actually heading somewhere (a target or its
+	 * owner).
+	 */
+	public static boolean shouldClimb(boolean inWater, boolean horizontalCollision, boolean hasDestination) {
+		return inWater && horizontalCollision && hasDestination;
+	}
+
+	/**
 	 * Velocity that dives toward a submerged target: horizontal direct pursuit
 	 * plus a clamped vertical component that descends when the target is below
 	 * and ascends when it is above.

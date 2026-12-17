@@ -779,7 +779,7 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		applyEquipmentModifier(Attributes.ATTACK_DAMAGE, "companion_weapon_damage", attackDamage);
 	}
 
-	private void applyEquipmentModifier(net.minecraft.holder.Holder<net.minecraft.world.entity.ai.attributes.Attribute> attribute,
+	private void applyEquipmentModifier(net.minecraft.core.Holder<net.minecraft.world.entity.ai.attributes.Attribute> attribute,
 			String key, double amount) {
 		AttributeInstance instance = this.getAttribute(attribute);
 		if (instance == null) {
