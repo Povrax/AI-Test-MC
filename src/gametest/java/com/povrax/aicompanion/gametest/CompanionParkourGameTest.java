@@ -496,11 +496,15 @@ public final class CompanionParkourGameTest {
 		CompanionSpeeds.setSprinting(companion, true);
 		helper.assertTrue(CompanionSpeeds.hasSprintModifier(companion),
 				Component.literal("sprinting must apply the1.25x attribute multiplier"));
-		boolean pathStarted = companion.getNavigation().moveTo(12.5, 1.0, 4.5, CompanionSpeeds.SPRINT_NAV);
+		boolean[] pathStarted = new boolean[1];
+		// moveTo only works once the companion is on the ground — createPath
+		// rejects calls while canUpdatePath() is false (right after spawn).
+		helper.runAfterDelay(1, () -> pathStarted[0] =
+				companion.getNavigation().moveTo(12.5, 1.0, 4.5, CompanionSpeeds.SPRINT_NAV));
 
 		double[] sampleX = new double[1];
 		helper.runAfterDelay(20, () -> {
-			helper.assertTrue(pathStarted,
+			helper.assertTrue(pathStarted[0],
 					Component.literal("navigation must accept the sprint path to x=12.5"));
 			helper.assertTrue(!companion.getNavigation().isDone(),
 					Component.literal("the sprint path must still be in progress at tick20"));
