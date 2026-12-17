@@ -496,13 +496,17 @@ public final class CompanionParkourGameTest {
 		CompanionSpeeds.setSprinting(companion, true);
 		helper.assertTrue(CompanionSpeeds.hasSprintModifier(companion),
 				Component.literal("sprinting must apply the1.25x attribute multiplier"));
+		// Navigation targets are WORLD coordinates — convert the lane's end
+		// through absolutePos or the path runs toward the world origin.
+		BlockPos laneEnd = helper.absolutePos(new BlockPos(12, 1, 4));
+		double startX = companion.getX();
 		boolean[] pathStarted = new boolean[1];
 		// moveTo only works once the companion is on the ground — createPath
 		// rejects calls while canUpdatePath() (onGround) is false. Test ticks
 		// and world entity ticks interleave, so wait a few ticks for the
 		// first physics step to land the companion on the floor.
-		helper.runAfterDelay(3, () -> pathStarted[0] =
-				companion.getNavigation().moveTo(12.5, 1.0, 4.5, CompanionSpeeds.SPRINT_NAV));
+		helper.runAfterDelay(3, () -> pathStarted[0] = companion.getNavigation().moveTo(
+				laneEnd.getX() + 0.5, laneEnd.getY(), laneEnd.getZ() + 0.5, CompanionSpeeds.SPRINT_NAV));
 		helper.runAfterDelay(5, () -> helper.assertTrue(companion.onGround(),
 				Component.literal("companion must be grounded by tick5 (y=" + companion.getY()
 						+ ", x=" + companion.getX() + ", pathStarted=" + pathStarted[0] + ")")));
@@ -510,12 +514,13 @@ public final class CompanionParkourGameTest {
 		double[] sampleX = new double[1];
 		helper.runAfterDelay(20, () -> {
 			helper.assertTrue(pathStarted[0],
-					Component.literal("navigation must accept the sprint path to x=12.5"));
+					Component.literal("navigation must accept the sprint path to the lane end"));
 			helper.assertTrue(!companion.getNavigation().isDone(),
 					Component.literal("the sprint path must still be in progress at tick20"));
 			sampleX[0] = companion.getX();
-			helper.assertTrue(sampleX[0] > 2.5,
-					Component.literal("companion must be moving by tick20, x=" + sampleX[0]));
+			helper.assertTrue(sampleX[0] - startX > 2.5,
+					Component.literal("companion must be moving by tick20, travelled "
+							+ (sampleX[0] - startX) + " blocks"));
 		});
 		helper.runAfterDelay(40, () -> {
 			// One full second (20 ticks) of steady-state travel.
