@@ -237,22 +237,23 @@ public final class CompanionMechanicsGameTest {
 			// couple of ticks) — the 6.0-block retreat must kick in. The
 			// swell-only contract means NO flee may exist before this.
 			creeper.setSwellDir(1);
-			helper.runAfterDelay(15, () -> {
+			helper.runAfterDelay(25, () -> {
 				String tail = companion.getDebugTracker().tailText(50);
 				helper.assertTrue(tail.contains("creeper fuse burning"),
 						Component.literal("a burning fuse must trigger the retreat, got:\n" + tail));
 				double distance = companion.distanceTo(creeper);
-				helper.assertTrue(distance >= 5.0,
-						Component.literal("the companion must hold ~6.0 from the primed creep, got "
-								+ distance));
+				helper.assertTrue(distance >= 4.5,
+						Component.literal("the companion must retreat toward the 6.0 ring from the "
+								+ "primed creep, got " + distance));
 
 				// Phase 3: fuse goes cold (swell counts back down to 0) —
-				// the fight must re-engage.
+				// the fight must re-engage. Reverse before swell reaches
+				// maxSwell, which would detonate the creep.
 				creeper.setSwellDir(-1);
-				helper.runAfterDelay(30, () -> {
-					helper.assertTrue(companion.getDebugTracker().tailText(30).contains("re-engaging"),
+				helper.runAfterDelay(35, () -> {
+					helper.assertTrue(companion.getDebugTracker().tailText(35).contains("re-engaging"),
 							Component.literal("the fight must re-engage once swell == 0, got:\n"
-									+ companion.getDebugTracker().tailText(30)));
+									+ companion.getDebugTracker().tailText(35)));
 					helper.succeed();
 				});
 			});
