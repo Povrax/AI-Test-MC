@@ -1019,7 +1019,7 @@ public final class CompanionParkourGameTest {
 		List<ParkourPlanner.Step> steps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
 		helper.assertTrue(steps != null && steps.size() == 5,
 				Component.literal("the corridor must yield a five-step walk, got "
-						+ (steps == null ? "null" : steps.size() + " steps")));
+						+ (steps == null ? "null" : steps.toString())));
 		for (ParkourPlanner.Step step : steps) {
 			helper.assertTrue(step.pos().getZ() == goal.getZ() && !step.jump(),
 					Component.literal("every step must walk the corridor floor, got " + step));
@@ -1035,7 +1035,8 @@ public final class CompanionParkourGameTest {
 		List<ParkourPlanner.Step> cactusSteps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
 		helper.assertTrue(cactusSteps != null && cactusSteps.size() == 5,
 				Component.literal("the cactus corridor must also route, got "
-						+ (cactusSteps == null ? "null" : cactusSteps.size() + " steps")));
+						+ (cactusSteps == null ? "null" : cactusSteps.toString()
+								+ " start=" + start.toShortString() + " goal=" + goal.toShortString())));
 		helper.succeed();
 	}
 

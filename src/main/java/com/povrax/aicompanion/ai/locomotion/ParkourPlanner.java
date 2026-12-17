@@ -215,8 +215,13 @@ public final class ParkourPlanner {
 				if (!inBounds(landing, goal, radius) || !isWalkableNode(level, landing)) {
 					continue;
 				}
-				double cost = 3.0 + (span - 1) * 0.4 + Math.abs(gain) * 0.5
-						+ hazardProximityCost(level, landing);
+				// Safe-landing contract: jumps never LAND inside the hazard
+				// clearance buffer (a 3-block lava wall stays unjumpable) —
+				// only walk nodes may stand next to a hazard, at a penalty.
+				if (HazardScanner.isWithinHazardBuffer(level, landing)) {
+					continue;
+				}
+				double cost = 3.0 + (span - 1) * 0.4 + Math.abs(gain) * 0.5;
 				result.add(new Edge(landing, cost, true));
 			}
 		}
