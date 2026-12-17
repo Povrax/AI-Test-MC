@@ -12,16 +12,14 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
  * Single source of truth for companion movement speeds, calibrated against
  * vanilla player physics.
  *
- * <p>The ground-speed model (verified against the 26.4 sources): the move
- * control writes {@code navigationModifier * MOVEMENT_SPEED} into both the
- * entity speed and its forward input, so the per-tick acceleration is the
- * square of that product and steady-state velocity scales linearly with it.
- * The vanilla player walks at ~4.3 m/s and sprints at
- * {@link #VANILLA_PLAYER_SPRINT_MS}; matching the player's sprint therefore
- * means a product of {@code ~0.36} for our {@code 0.3} base attribute —
- * reached by applying a transient {@value #SPRINT_ATTRIBUTE_MULTIPLIER}x
- * attribute multiplier (like the player's own sprint) plus a navigation
- * modifier of {@link #SPRINT_NAV}.
+ * <p>Ground speed model (fitted to the measured vanilla player: walk
+ * 4.317 m/s, sprint 5.612 m/s): steady-state velocity scales as
+ * {@code K * (navigation * MOVEMENT_SPEED)^2} with {@code K ≈ 2.399}
+ * (blocks/tick per unit product squared, converted to m/s). Matching the
+ * player's sprint therefore requires a movement product of ~0.342 for our
+ * {@code 0.3} base attribute — reached by applying a transient
+ * {@value #SPRINT_ATTRIBUTE_MULTIPLIER}x attribute multiplier (like the
+ * player's own sprint) plus a navigation modifier of {@link #SPRINT_NAV}.
  *
  * <p>All sprint toggles in the mod go through {@link #setSprinting} so the
  * attribute multiplier is always added and removed symmetrically.
@@ -39,9 +37,11 @@ public final class CompanionSpeeds {
 	/**
 	 * Navigation modifier used while sprinting. Combined with the 1.25x
 	 * attribute multiplier on the 0.3 base attribute this yields a movement
-	 * product of 0.36 — the calibrated match for the vanilla player sprint.
+	 * product of {@code 0.912 * 1.25 * 0.3 = 0.342} — the calibrated match
+	 * for the vanilla player sprint (~5.61 m/s). Recalibrate from the speed
+	 * GameTest with {@code newNav = oldNav * sqrt(target / measured)}.
 	 */
-	public static final double SPRINT_NAV = 0.96;
+	public static final double SPRINT_NAV = 0.912;
 
 	/** Sprinting kicks in beyond this distance from the destination. */
 	public static final double SPRINT_START_DISTANCE = 6.0;

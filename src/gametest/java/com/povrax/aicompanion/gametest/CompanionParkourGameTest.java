@@ -478,22 +478,36 @@ public final class CompanionParkourGameTest {
 
 	@GameTest(maxTicks = 60)
 	public void sprintSpeedMatchesVanillaPlayer(GameTestHelper helper) {
-		// Wide flat stone lane (avoids narrow-path damping); a no-free-will
-		// companion is driven by navigation alone so nothing else interferes.
+		// Wide flat stone lane (avoids narrow-path damping). Pathfinding only
+		// sees LOADED chunks (PathNavigationRegion uses getChunkNow), so the
+		// lane's chunks are force-loaded before anything is placed in them.
+		helper.getLevel().getChunk(helper.absolutePos(new BlockPos(1, 0, 4)));
+		helper.getLevel().getChunk(helper.absolutePos(new BlockPos(8, 0, 4)));
+		helper.getLevel().getChunk(helper.absolutePos(new BlockPos(12, 0, 4)));
 		clearArea(helper, 0, 12, 0, 7);
 		for (int x = 0; x <= 12; x++) {
 			for (int z = 1; z <= 7; z++) {
 				helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
 			}
 		}
+		helper.assertBlockPresent(Blocks.STONE, new BlockPos(12, 0, 4));
+
 		CompanionEntity companion = helper.spawnWithNoFreeWill(ModEntities.COMPANION, new BlockPos(1, 1, 4));
 		CompanionSpeeds.setSprinting(companion, true);
 		helper.assertTrue(CompanionSpeeds.hasSprintModifier(companion),
 				Component.literal("sprinting must apply the1.25x attribute multiplier"));
-		companion.getNavigation().moveTo(12.5, 1.0, 4.5, CompanionSpeeds.SPRINT_NAV);
+		boolean pathStarted = companion.getNavigation().moveTo(12.5, 1.0, 4.5, CompanionSpeeds.SPRINT_NAV);
 
 		double[] sampleX = new double[1];
-		helper.runAfterDelay(20, () -> sampleX[0] = companion.getX());
+		helper.runAfterDelay(20, () -> {
+			helper.assertTrue(pathStarted,
+					Component.literal("navigation must accept the sprint path to x=12.5"));
+			helper.assertTrue(!companion.getNavigation().isDone(),
+					Component.literal("the sprint path must still be in progress at tick20"));
+			sampleX[0] = companion.getX();
+			helper.assertTrue(sampleX[0] > 2.5,
+					Component.literal("companion must be moving by tick20, x=" + sampleX[0]));
+		});
 		helper.runAfterDelay(40, () -> {
 			// One full second (20 ticks) of steady-state travel.
 			double metresPerSecond = companion.getX() - sampleX[0];
