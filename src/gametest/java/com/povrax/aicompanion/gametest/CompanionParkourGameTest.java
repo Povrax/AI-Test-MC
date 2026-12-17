@@ -950,4 +950,123 @@ public final class CompanionParkourGameTest {
 			helper.succeed();
 		});
 	}
+
+	// ------------------------------------------------------------------
+	// v1.05: diagonal +1 roof step-ups, 1-block hazard corridors,
+	// grounded sit pose
+	// ------------------------------------------------------------------
+
+	@GameTest(maxTicks = 60)
+	public void diagonalStepUpReachesRaisedRoof(GameTestHelper helper) {
+		// A one-block roof whose four orthogonal neighbours are full-height
+		// walls: the ONLY way onto it is a diagonal +1 step-up hop. The
+		// planner must generate span-1 jump edges for all 8 neighbours —
+		// corner floors (staircase/roof surroundings) may not veto them.
+		clearArea(helper, 0, 7, 0, 7);
+		for (int x = 0; x <= 7; x++) {
+			for (int z = 0; z <= 7; z++) {
+				helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+			}
+		}
+		// Roof: floor one block up at (1, 1).
+		helper.setBlock(new BlockPos(1, 1, 1), Blocks.STONE);
+		// Full-height walls on all four orthogonal neighbours of the roof.
+		int[] wallX = {1, 2, 1, 0};
+		int[] wallZ = {2, 1, 0, 1};
+		for (int i = 0; i < wallX.length; i++) {
+			for (int y = 1; y <= 5; y++) {
+				helper.setBlock(new BlockPos(wallX[i], y, wallZ[i]), Blocks.STONE);
+			}
+		}
+
+		BlockPos start = helper.absolutePos(new BlockPos(3, 1, 3));
+		BlockPos goal = helper.absolutePos(new BlockPos(1, 2, 1));
+		List<ParkourPlanner.Step> steps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
+		helper.assertTrue(steps != null && !steps.isEmpty(),
+				Component.literal("a diagonal +1 step-up route onto the roof must exist"));
+		ParkourPlanner.Step last = steps.get(steps.size() - 1);
+		helper.assertTrue(last.pos().equals(goal) && last.jump(),
+				Component.literal("the final step must be the jump onto the roof, got " + last));
+		helper.succeed();
+	}
+
+	@GameTest(maxTicks = 60)
+	public void oneBlockLavaCorridorRoutesThrough(GameTestHelper helper) {
+		// A sealed 1-block corridor at z=4: lava walls on both sides plus
+		// stone end caps. The corridor floors sit 0.5 from the lava faces —
+		// the old isWithinHazardBuffer veto made the planner report "no
+		// path" inside every hazard maze. Hazard blocks now act as walls
+		// themselves; the corridor stays walkable at a cost penalty.
+		clearArea(helper, 0, 7, 0, 7);
+		for (int x = 0; x <= 7; x++) {
+			for (int z = 0; z <= 7; z++) {
+				helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+			}
+		}
+		for (int x = 0; x <= 7; x++) {
+			helper.setBlock(new BlockPos(x, 0, 3), Blocks.LAVA);
+			helper.setBlock(new BlockPos(x, 1, 3), Blocks.LAVA);
+			helper.setBlock(new BlockPos(x, 0, 5), Blocks.LAVA);
+			helper.setBlock(new BlockPos(x, 1, 5), Blocks.LAVA);
+		}
+		for (int y = 1; y <= 5; y++) {
+			helper.setBlock(new BlockPos(0, y, 4), Blocks.STONE);
+			helper.setBlock(new BlockPos(7, y, 4), Blocks.STONE);
+		}
+
+		BlockPos start = helper.absolutePos(new BlockPos(1, 1, 4));
+		BlockPos goal = helper.absolutePos(new BlockPos(6, 1, 4));
+		List<ParkourPlanner.Step> steps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
+		helper.assertTrue(steps != null && steps.size() == 5,
+				Component.literal("the corridor must yield a five-step walk, got "
+						+ (steps == null ? "null" : steps.size() + " steps")));
+		for (ParkourPlanner.Step step : steps) {
+			helper.assertTrue(step.pos().getZ() == goal.getZ() && !step.jump(),
+					Component.literal("every step must walk the corridor floor, got " + step));
+		}
+
+		// Same layout with cactus walls: buffered hazards behave identically.
+		for (int x = 0; x <= 7; x++) {
+			helper.setBlock(new BlockPos(x, 0, 3), Blocks.CACTUS);
+			helper.setBlock(new BlockPos(x, 1, 3), Blocks.CACTUS);
+			helper.setBlock(new BlockPos(x, 0, 5), Blocks.CACTUS);
+			helper.setBlock(new BlockPos(x, 1, 5), Blocks.CACTUS);
+		}
+		List<ParkourPlanner.Step> cactusSteps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
+		helper.assertTrue(cactusSteps != null && cactusSteps.size() == 5,
+				Component.literal("the cactus corridor must also route, got "
+						+ (cactusSteps == null ? "null" : cactusSteps.size() + " steps")));
+		helper.succeed();
+	}
+
+	@GameTest(maxTicks = 60)
+	public void seatedStateDropsSneakAndHoldsSittingPose(GameTestHelper helper) {
+		// Grounded sit pose contract the seated model relies on: ordering a
+		// sneaking companion to sit must clear the shift key (no stale crouch
+		// bleeding into the seated pose) and hold Pose.SITTING.
+		clearArea(helper, 0, 7, 0, 7);
+		for (int x = 0; x <= 7; x++) {
+			for (int z = 0; z <= 7; z++) {
+				helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+			}
+		}
+		helper.setBlock(new BlockPos(2, 0, 4), Blocks.LAVA);
+		helper.setBlock(new BlockPos(2, 1, 4), Blocks.LAVA);
+		CompanionEntity companion = helper.spawnWithNoFreeWill(ModEntities.COMPANION, new BlockPos(1, 1, 4));
+
+		helper.runAfterDelay(5, () -> {
+			helper.assertTrue(companion.isShiftKeyDown(),
+					Component.literal("precondition: the hazard edge must trigger the auto-sneak"));
+			companion.setOrderedToSit(true);
+		});
+		helper.runAfterDelay(10, () -> {
+			helper.assertTrue(companion.isOrderedToSit() && companion.isSeated(),
+					Component.literal("the companion must report seated"));
+			helper.assertTrue(companion.getPose() == Pose.SITTING,
+					Component.literal("the grounded sit pose must hold, got " + companion.getPose()));
+			helper.assertTrue(!companion.isShiftKeyDown(),
+					Component.literal("sitting must drop the auto-sneak shift key"));
+			helper.succeed();
+		});
+	}
 }

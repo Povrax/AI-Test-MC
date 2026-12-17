@@ -42,6 +42,38 @@ public class CompanionModel extends HumanoidModel<CompanionRenderState> {
 	public void setupAnim(CompanionRenderState state) {
 		super.setupAnim(state);
 
+		if (state.seated) {
+			// Seated owns the whole pose: no crouch offsets and no idle
+			// sway may bleed in. Fold the legs forward and lower every part
+			// by 10 model units directly in code so the companion sits
+			// firmly on the ground regardless of the emote timer — and skip
+			// the SIT_DOWN keyframe here, or its position offset would
+			// layer on top of the drop and sink the model.
+			this.rightLeg.xRot = -((float) Math.PI / 2.0F);
+			this.leftLeg.xRot = -((float) Math.PI / 2.0F);
+			this.rightLeg.yRot = 0.0F;
+			this.leftLeg.yRot = 0.0F;
+			this.rightLeg.zRot = 0.02F;
+			this.leftLeg.zRot = -0.02F;
+			this.body.yRot = 0.0F;
+			this.head.y += 10.0F;
+			this.body.y += 10.0F;
+			this.rightArm.y += 10.0F;
+			this.leftArm.y += 10.0F;
+			this.rightLeg.y += 10.0F;
+			this.leftLeg.y += 10.0F;
+			// Other emotes may still play while seated — only SIT_DOWN would
+			// duplicate the position offset applied above.
+			CompanionEmote emote = CompanionEmote.byOrdinal(state.emoteOrdinal);
+			if (state.isEmoting && emote != CompanionEmote.SIT_DOWN) {
+				KeyframeAnimation animation = this.emoteAnimations.get(emote);
+				if (animation != null) {
+					animation.apply(state.emoteAnimationState, state.ageInTicks, 1.0F);
+				}
+			}
+			return;
+		}
+
 		// Player-style sneaking pose — the vanilla HumanoidModel crouch block
 		// (body pitched forward, arms out, legs together, head dropped). The
 		// base applies it when state.isCrouching (driven by Pose.CROUCHING);
@@ -64,18 +96,6 @@ public class CompanionModel extends HumanoidModel<CompanionRenderState> {
 		this.body.yRot += Mth.sin(age * 0.05F) * 0.03F;
 		this.rightArm.zRot += breathe;
 		this.leftArm.zRot -= breathe;
-
-		// Seated pose: fold the legs forward and settle the body, applied after
-		// the walk animation so sitting always wins.
-		if (state.seated) {
-			this.rightLeg.xRot = -((float) Math.PI / 2.0F);
-			this.leftLeg.xRot = -((float) Math.PI / 2.0F);
-			this.rightLeg.yRot = 0.0F;
-			this.leftLeg.yRot = 0.0F;
-			this.rightLeg.zRot = 0.02F;
-			this.leftLeg.zRot = -0.02F;
-			this.body.yRot = 0.0F;
-		}
 
 		// Emote animation: applied as offsets on top of the pose left by super.setupAnim.
 		if (state.isEmoting) {

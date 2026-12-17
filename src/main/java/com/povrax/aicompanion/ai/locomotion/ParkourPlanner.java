@@ -21,8 +21,9 @@ import net.minecraft.world.level.block.state.BlockState;
  * blocks as valid walk-down edges. Used only when vanilla {@code PathNavigation}
  * reports "no path", so ordinary movement stays fully vanilla.
  *
- * <p>Every node must keep the {@link HazardScanner#HAZARD_CLEARANCE} horizontal
- * buffer away from lava, fire, cactus and magma, and every landing must have two
+ * <p>Hazard blocks themselves act as impassable walls; safe floor nodes next
+ * to them (1-block lava/cactus corridors) stay walkable at a
+ * {@link #HAZARD_PROXIMITY_COST} penalty, and every landing must have two
  * blocks of clearance above it.
  */
 public final class ParkourPlanner {
@@ -34,6 +35,12 @@ public final class ParkourPlanner {
 	private static final int MAX_Y_SPAN = 8;
 	/** A jump edge spans this many blocks of horizontal gap (1–3) plus the landing. */
 	private static final int MAX_JUMP_OFFSET = 4;
+	/**
+	 * Extra A* cost for a node inside the hazard clearance buffer. A 1-block
+	 * corridor floor sits 0.5 blocks from the side lava/cactus — walkable,
+	 * but always a last resort compared with an equally long open route.
+	 */
+	public static final double HAZARD_PROXIMITY_COST = 6.0;
 
 	/** One waypoint of a computed route; {@code jump} marks edges needing a parkour hop. */
 	public record Step(BlockPos pos, boolean jump) {
@@ -164,7 +171,8 @@ public final class ParkourPlanner {
 				if (!inBounds(node, goal, radius) || !isWalkableNode(level, node)) {
 					continue;
 				}
-				double cost = 1.0 + Math.abs(nodeTop - fromTop) * 0.5;
+				double cost = 1.0 + Math.abs(nodeTop - fromTop) * 0.5
+						+ hazardProximityCost(level, node);
 				result.add(new Edge(node, cost, false));
 			}
 		}
@@ -197,13 +205,18 @@ public final class ParkourPlanner {
 					// Adjacent columns that are flat or lower are walk edges.
 					continue;
 				}
-				if (!rectangleIsFloorless(level, from, offsetX, offsetZ)) {
+				// Only real jumps need a floorless rectangle: an adjacent
+				// (span 1) +1 step-up hops in place — diagonal neighbours
+				// around a roof or spiral staircase normally have floors in
+				// the corner cells, which must not veto the edge.
+				if (span >= 2 && !rectangleIsFloorless(level, from, offsetX, offsetZ)) {
 					continue;
 				}
 				if (!inBounds(landing, goal, radius) || !isWalkableNode(level, landing)) {
 					continue;
 				}
-				double cost = 3.0 + (span - 1) * 0.4 + Math.abs(gain) * 0.5;
+				double cost = 3.0 + (span - 1) * 0.4 + Math.abs(gain) * 0.5
+						+ hazardProximityCost(level, landing);
 				result.add(new Edge(landing, cost, true));
 			}
 		}
@@ -254,8 +267,17 @@ public final class ParkourPlanner {
 		return null;
 	}
 
+	/** Extra cost for standing inside the hazard clearance buffer (see the constant). */
+	private static double hazardProximityCost(Level level, BlockPos node) {
+		return HazardScanner.isWithinHazardBuffer(level, node) ? HAZARD_PROXIMITY_COST : 0.0;
+	}
+
 	private static boolean isWalkableNode(Level level, BlockPos node) {
-		if (HazardScanner.isWithinHazardBuffer(level, node)) {
+		// Hazard blocks are solid walls for the planner — never a standing
+		// spot. The 1.2-block buffer no longer vetoes the node itself: a
+		// 1-block corridor floor sits 0.5 from the side lava and must stay
+		// walkable (the proximity penalty keeps it a last resort instead).
+		if (HazardScanner.isBufferedHazardBlock(level.getBlockState(node))) {
 			return false;
 		}
 		BlockPos floor = node.below();

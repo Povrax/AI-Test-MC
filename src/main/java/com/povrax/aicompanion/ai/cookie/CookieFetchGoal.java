@@ -102,10 +102,24 @@ public final class CookieFetchGoal extends Goal {
 			this.timeToRecalcPath = 10;
 			this.tracker().setPhase("fetch/cookie", destination.getX() + 0.5, destination.getY(),
 					destination.getZ() + 0.5);
-			if (!this.companion.getNavigation().moveTo(destination.getX() + 0.5, destination.getY(),
-					destination.getZ() + 0.5, speed)) {
+			// Target above: plan first. Vanilla navigation walks straight
+			// into the wall underneath a roof or staircase; the planner's
+			// +1 step-up chains (including diagonal neighbours) climb it.
+			boolean targetAbove = destination.getY() > this.companion.blockPosition().getY();
+			boolean moved = false;
+			if (!targetAbove) {
+				moved = this.companion.getNavigation().moveTo(destination.getX() + 0.5, destination.getY(),
+						destination.getZ() + 0.5, speed);
+			}
+			if (targetAbove || !moved) {
 				ParkourDriver.Result result = ParkourDriver.execute(this.companion, destination, speed, this.tracker());
 				if (result == ParkourDriver.Result.FAILED) {
+					if (targetAbove) {
+						// Unreachable within planner bounds: fall back to
+						// vanilla so the companion still approaches.
+						this.companion.getNavigation().moveTo(destination.getX() + 0.5, destination.getY(),
+								destination.getZ() + 0.5, speed);
+					}
 					this.tracker().record(this.companion.tickCount, "path",
 							"no path to cookie at " + destination.toShortString());
 				}

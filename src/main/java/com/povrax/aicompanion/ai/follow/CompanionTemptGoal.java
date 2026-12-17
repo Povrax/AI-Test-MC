@@ -127,10 +127,23 @@ public final class CompanionTemptGoal extends Goal {
 		if (--this.timeToRecalcPath <= 0) {
 			this.timeToRecalcPath = this.adjustedTickDelay(10);
 			this.tracker().setPhase("tempt/chase", player.getX(), player.getY(), player.getZ());
-			if (!this.companion.getNavigation().moveTo(player, speed)) {
+			// Target above: plan first. Vanilla navigation walks straight
+			// into the wall underneath a roof or staircase; the planner's
+			// +1 step-up chains (including diagonal neighbours) climb it.
+			boolean targetAbove = player.blockPosition().getY() > this.companion.blockPosition().getY();
+			boolean moved = false;
+			if (!targetAbove) {
+				moved = this.companion.getNavigation().moveTo(player, speed);
+			}
+			if (targetAbove || !moved) {
 				ParkourDriver.Result result = ParkourDriver.execute(this.companion, player.blockPosition(),
 						speed, this.tracker());
 				if (result == ParkourDriver.Result.FAILED) {
+					if (targetAbove) {
+						// Unreachable within planner bounds: fall back to
+						// vanilla so the companion still approaches.
+						this.companion.getNavigation().moveTo(player, speed);
+					}
 					this.tracker().record(this.companion.tickCount, "path",
 							"no path to tempted player at " + player.blockPosition().toShortString());
 				}
