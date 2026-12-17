@@ -41,8 +41,9 @@ public final class CompanionNetwork {
 		}
 	}
 
-	/** Server → client: one companion's state so the HUD can show it. */
-	public record CompanionStatePayload(int entityId, String name, int personality, int emote, float health, int distance) implements CustomPacketPayload {
+	/** Server → client: one companion's state so the HUD can show it (incl. hunger/armor, spec item 9). */
+	public record CompanionStatePayload(int entityId, String name, int personality, int emote, float health,
+			int distance, int foodLevel, int armor) implements CustomPacketPayload {
 		public static final CustomPacketPayload.Type<CompanionStatePayload> TYPE = new CustomPacketPayload.Type<>(
 				Identifier.fromNamespaceAndPath(AICompanion.MOD_ID, "companion_state"));
 		public static final StreamCodec<RegistryFriendlyByteBuf, CompanionStatePayload> CODEC = StreamCodec.of(
@@ -53,8 +54,11 @@ public final class CompanionNetwork {
 					buf.writeVarInt(payload.emote());
 					buf.writeFloat(payload.health());
 					buf.writeVarInt(payload.distance());
+					buf.writeVarInt(payload.foodLevel());
+					buf.writeVarInt(payload.armor());
 				},
-				buf -> new CompanionStatePayload(buf.readVarInt(), buf.readUtf(256), buf.readVarInt(), buf.readVarInt(), buf.readFloat(), buf.readVarInt()));
+				buf -> new CompanionStatePayload(buf.readVarInt(), buf.readUtf(256), buf.readVarInt(),
+						buf.readVarInt(), buf.readFloat(), buf.readVarInt(), buf.readVarInt(), buf.readVarInt()));
 
 		@Override
 		public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
@@ -165,7 +169,9 @@ public final class CompanionNetwork {
 				companion.getPersonality().ordinal(),
 				companion.getEmote().ordinal(),
 				companion.getHealth(),
-				Math.round(player.distanceTo(companion)));
+				Math.round(player.distanceTo(companion)),
+				companion.getFoodLevel(),
+				companion.getArmorValue());
 		ServerPlayNetworking.send(player, payload);
 	}
 

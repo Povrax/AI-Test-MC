@@ -7,15 +7,22 @@ import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.GuiPipeline;
+import net.minecraft.resources.Identifier;
 
 /**
  * Small status card in the top-left corner: the companion's name, temperament,
- * current emote and health, plus its most recent line of dialogue.
+ * current emote and health, plus a live Health / Armor / Hunger icon row
+ * (spec item 9) and its most recent line of dialogue.
  */
 public final class CompanionHudElement implements HudElement {
 	private static final int MARGIN = 6;
 	private static final int LINE_HEIGHT = 10;
 	private static final int PANEL_WIDTH = 168;
+
+	private static final Identifier HEART_FULL = Identifier.withDefaultNamespace("hud/heart/full");
+	private static final Identifier ARMOR_FULL = Identifier.withDefaultNamespace("hud/armor_full");
+	private static final Identifier FOOD_FULL = Identifier.withDefaultNamespace("hud/food_full");
 
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor graphics) {
@@ -32,7 +39,8 @@ public final class CompanionHudElement implements HudElement {
 
 		Font font = client.font;
 		boolean hasReply = config.showHudReply && !state.replyText.isEmpty();
-		int lines = hasReply ? 2 : 1;
+		// Title line + stats line (+ optional reply line).
+		int lines = 2 + (hasReply ? 1 : 0);
 		int height = 6 + lines * LINE_HEIGHT + 2;
 		int x = MARGIN;
 		int y = MARGIN;
@@ -49,10 +57,19 @@ public final class CompanionHudElement implements HudElement {
 		String trimmedTitle = font.plainSubstrByWidth(title, PANEL_WIDTH - 10);
 		graphics.text(font, trimmedTitle, textX, textY, accent, true);
 
+		// Health / Armor / Hunger icon row (spec item 9).
+		int statsY = textY + LINE_HEIGHT;
+		graphics.blitSprite(GuiPipeline.TEXTURED, HEART_FULL, textX, statsY, 9, 9);
+		graphics.text(font, Math.round(state.health) + "/24", textX + 11, statsY, 0xFFFF5555, true);
+		graphics.blitSprite(GuiPipeline.TEXTURED, ARMOR_FULL, textX + 56, statsY, 9, 9);
+		graphics.text(font, String.valueOf(state.armor), textX + 67, statsY, 0xAAAAAA, true);
+		graphics.blitSprite(GuiPipeline.TEXTURED, FOOD_FULL, textX + 96, statsY, 9, 9);
+		graphics.text(font, state.foodLevel + "/20", textX + 107, statsY, 0xFFAA00, true);
+
 		if (hasReply) {
 			String reply = "“" + state.replyText + "”";
 			String trimmed = font.plainSubstrByWidth(reply, PANEL_WIDTH - 10);
-			graphics.text(font, trimmed, textX, textY + LINE_HEIGHT, 0xFFFFFFFF, true);
+			graphics.text(font, trimmed, textX, statsY + LINE_HEIGHT, 0xFFFFFFFF, true);
 		}
 
 		// Thin health bar along the bottom edge of the panel.

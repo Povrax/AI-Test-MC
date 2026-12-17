@@ -48,7 +48,14 @@ public final class CompanionLocomotion {
 	 */
 	public static final double ASCENDING_JUMP_POWER = 0.52;
 	public static final double MIN_ASCENDING_SPEED = 0.32;
-	private static final int AIR_BOOST_TICKS = 14;
+	/**
+	 * Air-boost duration scaled to the gap (spec item 2): a 1-block jump
+	 * gets 5 boost ticks so it can never stretch into a 2-block jump,
+	 * 2 blocks → 10, 3 blocks → 14.
+	 */
+	public static final int AIR_BOOST_TICKS_GAP_1 = 5;
+	public static final int AIR_BOOST_TICKS_GAP_2 = 10;
+	public static final int AIR_BOOST_TICKS_GAP_3 = 14;
 	private static final int JUMP_COOLDOWN_TICKS = 16;
 	/** Long cooldown after the wall-loop guard fires (two stuck jumps). */
 	private static final int STUCK_JUMP_COOLDOWN_TICKS = 40;
@@ -64,6 +71,21 @@ public final class CompanionLocomotion {
 			return JUMP_SPEED_GAP_2;
 		}
 		return JUMP_SPEED_GAP_3;
+	}
+
+	/**
+	 * Air-boost ticks for a gap jump of {@code gapLength} blocks (spec item 2):
+	 * 5 / 10 / 14 for gaps 1 / 2 / 3 — a one-block jump stays a one-block
+	 * jump instead of being inflated by a long boost.
+	 */
+	public static int airBoostTicksFor(int gapLength) {
+		if (gapLength <= 1) {
+			return AIR_BOOST_TICKS_GAP_1;
+		}
+		if (gapLength == 2) {
+			return AIR_BOOST_TICKS_GAP_2;
+		}
+		return AIR_BOOST_TICKS_GAP_3;
 	}
 
 	/**
@@ -92,6 +114,9 @@ public final class CompanionLocomotion {
 	private int jumpCooldown = 0;
 	private int hazardScanCooldown = 0;
 	private int lastWaterRecord = -1000;
+	private int lastBrakeRecord = -1000;
+	/** True while a low-oxygen ascent is running until air reaches 240 (spec item 4). */
+	private boolean surfacingForAir = false;
 	private int landingWaitTicks = 0;
 	private Vec3 boostHeading = Vec3.ZERO;
 	private boolean wasNarrow = false;
@@ -132,10 +157,16 @@ public final class CompanionLocomotion {
 			}
 
 			this.assistWater(companion, tracker, tick);
+			this.applyHazardBrake(companion, tracker, tick);
 
 			Vec3 motion = companion.getDeltaMovement();
 			double horizontalSpeed = Math.sqrt(motion.x * motion.x + motion.z * motion.z);
 			boolean moving = companion.getNavigation().isInProgress() || horizontalSpeed > 0.06;
+
+			// Hunger (spec item 9): sprinting on the ground burns exhaustion.
+			if (companion.isSprinting() && companion.onGround()) {
+				companion.getFoodData().addExhaustion(0.03F);
+			}
 
 			this.updateAutoSneak(companion, motion, horizontalSpeed);
 
@@ -251,7 +282,7 @@ public final class CompanionLocomotion {
 		if (ascending) {
 			speed = Math.max(speed, MIN_ASCENDING_SPEED);
 		}
-		this.doLaunch(companion, heading, speed, true,
+		this.doLaunch(companion, heading, speed, gapLength, true,
 				ascending ? ASCENDING_JUMP_POWER : JUMP_POWER);
 	}
 
@@ -261,22 +292,25 @@ public final class CompanionLocomotion {
 	 * heading straight at the ledge, which cancels lateral strafe velocity.
 	 */
 	public void launchStepUp(CompanionEntity companion, Vec3 heading) {
-		this.doLaunch(companion, heading, JUMP_SPEED_STEP_UP, false, JUMP_POWER);
+		this.doLaunch(companion, heading, JUMP_SPEED_STEP_UP, 0, false, JUMP_POWER);
 	}
 
-	private void doLaunch(CompanionEntity companion, Vec3 heading, double launchSpeed, boolean gapJump, double verticalPower) {
+	private void doLaunch(CompanionEntity companion, Vec3 heading, double launchSpeed, int gapLength,
+			boolean gapJump, double verticalPower) {
 		companion.setDeltaMovement(heading.x * launchSpeed, verticalPower, heading.z * launchSpeed);
 		companion.syncMotion();
 		this.boostHeading = new Vec3(heading.x, 0.0, heading.z);
 		// The boost never floors above this launch's own speed: a 0.24
 		// one-block jump must not be inflated back to the old 0.28 minimum.
 		this.boostFloor = Math.min(AIR_BOOST_MIN_SPEED, launchSpeed);
-		this.airBoostTicks = gapJump ? AIR_BOOST_TICKS : 0;
+		this.airBoostTicks = gapJump ? airBoostTicksFor(gapLength) : 0;
 		this.jumpCooldown = JUMP_COOLDOWN_TICKS;
 		this.awaitingLanding = true;
 		this.brakeOnLanding = gapJump;
 		this.leftGroundAfterLaunch = false;
 		this.landingWaitTicks = 0;
+		// Hunger (spec item 9): every jump burns a little exhaustion.
+		companion.getFoodData().addExhaustion(0.2F);
 		this.noteJumpAttempt(companion);
 	}
 
@@ -312,6 +346,23 @@ public final class CompanionLocomotion {
 	 * water when colliding with land while swimming toward the target/owner.
 	 */
 	private void assistWater(CompanionEntity companion, CompanionDebugTracker tracker, int tick) {
+		if (!companion.isInWater()) {
+			this.surfacingForAir = false;
+		}
+		// Low-oxygen ascent (spec item 4): cancel the dive and swim up at
+		// 0.28 until the air supply is back to 240.
+		if (WaterAssist.shouldAscendForAir(companion.isInWater(), companion.getAirSupply(), this.surfacingForAir)) {
+			this.surfacingForAir = !WaterAssist.airRestored(companion.getAirSupply());
+			Vec3 breathMotion = companion.getDeltaMovement();
+			companion.setDeltaMovement(breathMotion.x, WaterAssist.SURFACE_ASCENT_SPEED, breathMotion.z);
+			companion.syncMotion();
+			if (tick - this.lastWaterRecord >= 20) {
+				this.lastWaterRecord = tick;
+				tracker.record(tick, "water",
+						"low oxygen — surfacing (vy 0.28, air " + companion.getAirSupply() + ")");
+			}
+			return;
+		}
 		LivingEntity target = companion.getTarget();
 		if (target != null && target.isUnderWater() && companion.isInWater()) {
 			Vec3 dive = WaterAssist.diveVelocity(companion.position(), target.position());
@@ -335,6 +386,59 @@ public final class CompanionLocomotion {
 				tracker.record(tick, "water", "shore climb (0.42 Y)");
 			}
 		}
+	}
+
+	/**
+	 * Lava/fire edge brake (spec item 3): when the current velocity projects
+	 * into a {@code LAVA}/{@code FIRE} block within 0.6 blocks ahead and the
+	 * companion is not inside a hazard corridor, the horizontal velocity is
+	 * damped to ×0.1 and whatever still points at the hazard face is zeroed
+	 * out. This stops food-tempted walks (and careless strolls) from stepping
+	 * into the danger block.
+	 */
+	private void applyHazardBrake(CompanionEntity companion, CompanionDebugTracker tracker, int tick) {
+		Vec3 velocity = companion.getDeltaMovement();
+		double horizontal = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
+		if (horizontal < 1.0E-4) {
+			return;
+		}
+		double dirX = velocity.x / horizontal;
+		double dirZ = velocity.z / horizontal;
+		BlockPos probe = BlockPos.containing(
+				companion.getX() + dirX * 0.6,
+				companion.getY() + 0.1,
+				companion.getZ() + dirZ * 0.6);
+		boolean hazardAhead = HazardScanner.isHazardBlock(companion.level().getBlockState(probe))
+				|| HazardScanner.isHazardBlock(companion.level().getBlockState(probe.above()));
+		if (!hazardAhead) {
+			return;
+		}
+		if (HazardScanner.isHazardCorridor(companion.level(), companion.blockPosition())) {
+			// Confined corridors are handled by the balance/repulsion layer.
+			return;
+		}
+		companion.setDeltaMovement(dampTowardHazard(velocity, dirX, dirZ));
+		companion.syncMotion();
+		if (tick - this.lastBrakeRecord >= 10) {
+			this.lastBrakeRecord = tick;
+			tracker.record(tick, "hazard", "lava/fire edge brake (0.1x)");
+		}
+	}
+
+	/**
+	 * Pure brake math (spec item 3): ×0.1 horizontal damp plus removal of
+	 * the component that still points into the hazard face. Exposed so game
+	 * tests can pin the behaviour without a live hazard scan.
+	 */
+	public static Vec3 dampTowardHazard(Vec3 velocity, double faceDirX, double faceDirZ) {
+		double x = velocity.x * 0.1;
+		double z = velocity.z * 0.1;
+		double forward = x * faceDirX + z * faceDirZ;
+		if (forward > 0.0) {
+			x -= faceDirX * forward;
+			z -= faceDirZ * forward;
+		}
+		return new Vec3(x, velocity.y, z);
 	}
 
 	/** Slows the companion and steers it to the centre of a one-block path. */

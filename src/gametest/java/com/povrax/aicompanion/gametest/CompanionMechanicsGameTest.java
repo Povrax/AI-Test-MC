@@ -211,26 +211,48 @@ public final class CompanionMechanicsGameTest {
 		helper.succeed();
 	}
 
-	@GameTest(maxTicks = 60)
+	@GameTest(maxTicks = 160)
 	public void creeperSwellTriggersTacticalFlee(GameTestHelper helper) {
-		// Creeper swell kiting (combat spec item 6): a creep inside the
-		// 3.2-block too-close ring forces Mode.FLEE even when cold; the
-		// combat goal records the retreat in the tracker.
+		// Creeper fuse cycle (combat spec item 5): an UNPRIMED creep in
+		// range is a normal APPROACH/ATTACK — never a flee; once the fuse
+		// burns (swell > 0.05) the companion retreats to 6.0, and the fight
+		// re-engages only after the swell drops back to zero.
 		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, new BlockPos(1, 1, 4));
-		Creeper creeper = helper.spawn(EntityTypes.CREEPER, new BlockPos(2, 1, 4));
+		Creeper creeper = helper.spawn(EntityTypes.CREEPER, new BlockPos(5, 1, 4));
 		creeper.setNoAi(true); // hold the ring distance deterministic
 		companion.setTarget(creeper);
 		helper.assertTrue(CompanionCombatGoal.CREEPER_SCAN_RANGE == 7.0
-				&& CompanionCombatGoal.CREEPER_TOO_CLOSE == 3.2
-				&& CompanionCombatGoal.CREEPER_FLEE_DISTANCE == 7.5,
+				&& CompanionCombatGoal.CREEPER_FLEE_DISTANCE == 6.0,
 				Component.literal("creeper kiting ranges must match the spec"));
+
+		// Phase 1: cold creep — engage without any fuse retreat.
 		helper.runAfterDelay(30, () -> {
 			helper.assertTrue(companion.getTarget() == creeper,
-					Component.literal("the companion must stay engaged with the creep"));
-			helper.assertTrue(companion.getDebugTracker().tailText(60).contains("creeper"),
-					Component.literal("swell kiting must record a creeper retreat, got:\n"
-							+ companion.getDebugTracker().tailText(60)));
-			helper.succeed();
+					Component.literal("the companion must stay engaged with the cold creep"));
+			helper.assertFalse(companion.getDebugTracker().tailText(30).contains("creeper fuse burning"),
+					Component.literal("an unprimed creep must not trigger the fuse retreat, got:\n"
+							+ companion.getDebugTracker().tailText(30)));
+
+			// Phase 2: ignite — swell > 0.05 forces the 6.0-block retreat.
+			creeper.ignite();
+			helper.runAfterDelay(35, () -> {
+				String tail = companion.getDebugTracker().tailText(50);
+				helper.assertTrue(tail.contains("creeper fuse burning"),
+						Component.literal("a burning fuse must trigger the retreat, got:\n" + tail));
+				double distance = companion.distanceTo(creeper);
+				helper.assertTrue(distance >= 5.0,
+						Component.literal("the companion must hold ~6.0 from the primed creep, got "
+								+ distance));
+
+				// Phase 3: fuse goes cold — re-engage.
+				creeper.setSwellDir(-1);
+				helper.runAfterDelay(45, () -> {
+					helper.assertTrue(companion.getDebugTracker().tailText(45).contains("re-engaging"),
+							Component.literal("the fight must re-engage once swell == 0, got:\n"
+									+ companion.getDebugTracker().tailText(45)));
+					helper.succeed();
+				});
+			});
 		});
 	}
 

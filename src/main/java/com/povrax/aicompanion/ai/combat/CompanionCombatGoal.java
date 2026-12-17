@@ -8,7 +8,10 @@ import java.util.Locale;
 import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
 import com.povrax.aicompanion.ai.locomotion.CompanionSpeeds;
 import com.povrax.aicompanion.ai.locomotion.HazardScanner;
+import com.povrax.aicompanion.ai.locomotion.WaterAssist;
 import com.povrax.aicompanion.entity.CompanionEntity;
+
+import org.jspecify.annotations.Nullable;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.InteractionHand;
@@ -16,6 +19,7 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.monster.Creeper;
+import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
@@ -48,12 +52,15 @@ public class CompanionCombatGoal extends Goal {
 	private static final int FLEE_REPATH_INTERVAL = 40;
 	/** Multi-projectile matrix dodge re-evaluates every 3 ticks (spec item 8). */
 	public static final int DODGE_COOLDOWN_TICKS = 3;
-	/** Creeper scan radius: creeps inside are watched for swell (spec item 6). */
+	/** Creeper scan radius: creeps inside are watched for swell (spec item 5). */
 	public static final double CREEPER_SCAN_RANGE = 7.0;
-	/** A creep closer than this always kites, even cold (spec item 6). */
-	public static final double CREEPER_TOO_CLOSE = 3.2;
-	/** Tactical retreat distance while a creep is swelling or too close (spec item 6). */
-	public static final double CREEPER_FLEE_DISTANCE = 7.5;
+	/**
+	 * Tactical retreat distance while a creep's fuse burns (spec item 5):
+	 * hold 6.0 blocks until the swell drops back to zero.
+	 */
+	public static final double CREEPER_FLEE_DISTANCE = 6.0;
+	/** Extra retreat ticks right after striking a creep (spec item 5). */
+	private static final int CREEPER_STRIKE_LINGER_TICKS = 20;
 	/** Cluster radius for the strike knockback sweep (spec item 9). */
 	public static final double CLUSTER_RADIUS = 2.8;
 	private static final int STRAFE_FLIP_INTERVAL = 40;
@@ -69,6 +76,12 @@ public class CompanionCombatGoal extends Goal {
 	private int strafeSign = 1;
 	private int lastModeRecordTick = -1000;
 	private long lastCanUseCheck = 0L;
+	/** Ticks of retreat remaining right after a strike (spec item 5). */
+	private int creeperStrikeLinger = 0;
+	/** True while the current flee is driven by a creeper fuse (spec item 5). */
+	private boolean fleeFromCreeper = false;
+	/** Ticks until the next deep-target disengage is allowed (spec item 4). */
+	private int deepIgnoreUntil = 0;
 
 	public CompanionCombatGoal(CompanionEntity companion) {
 		this.companion = companion;
@@ -103,6 +116,8 @@ public class CompanionCombatGoal extends Goal {
 		this.attackCooldown = 0;
 		this.fleeTicks = 0;
 		this.fleeRepathCooldown = 0;
+		this.creeperStrikeLinger = 0;
+		this.fleeFromCreeper = false;
 		LivingEntity target = this.companion.getTarget();
 		this.getTracker().record(this.companion.tickCount, "combat",
 				"engaging " + (target != null ? target.getName().getString() : "target"));
@@ -142,27 +157,109 @@ public class CompanionCombatGoal extends Goal {
 			return;
 		}
 
+		// --- Aquatic engagement rules (spec item 4). ---
+		if (this.companion.isInWater()) {
+			LivingEntity surfaceHostile = this.nearestSurfaceThreat(WaterAssist.SURFACE_THREAT_RADIUS);
+			if (surfaceHostile != null) {
+				// Surface hit-and-kite: fight at the waterline
+				// (ATTACK_RANGE 2.9) and never dive while a hostile sits
+				// at/near the surface.
+				if (target.isUnderWater() && surfaceHostile != target) {
+					this.companion.setTarget(surfaceHostile);
+					target = surfaceHostile;
+					tracker.record(tick, "water", "surface threat — engaging at the waterline (no dive)");
+				}
+			} else if (WaterAssist.isDeepTarget(this.companion.getY(), target.getY())
+					&& tick >= this.deepIgnoreUntil) {
+				// Deep target with no surface threat: disengage, record it,
+				// then roll 70% shore / 30% treading (spec item 4).
+				this.companion.setTarget(null);
+				tracker.record(tick, "combat", "deep target ignored — not a threat");
+				this.deepIgnoreUntil = tick + 40;
+				if (this.companion.getRandom().nextFloat() < WaterAssist.SHORE_CHANCE) {
+					Vec3 shore = this.findNearestShore();
+					if (shore != null) {
+						this.companion.getNavigation().moveTo(shore.x, shore.y, shore.z, 1.0);
+						tracker.record(tick, "water", "deep target — 70%: making for dry shore");
+					} else {
+						tracker.record(tick, "water", "deep target — no shore found, treading");
+					}
+				} else {
+					tracker.record(tick, "water", "deep target — 30%: treading water");
+				}
+				return;
+			}
+		}
+
+		// --- Crowd edge-targeting (spec item 6): with 2+ hostiles within
+		// 6.0, switch to the perimeter hostile farthest from the centroid. ---
+		List<LivingEntity> crowd = this.collectHostiles(6.0);
+		if (crowd.size() >= 2) {
+			List<Vec3> crowdPositions = new ArrayList<>(crowd.size());
+			for (LivingEntity hostile : crowd) {
+				crowdPositions.add(hostile.position());
+			}
+			Vec3 centroid = CombatTactics.crowdCentroid(this.companion.position(), crowdPositions);
+			if (centroid.equals(Vec3.ZERO)) {
+				double sumX = 0.0;
+				double sumZ = 0.0;
+				for (Vec3 position : crowdPositions) {
+					sumX += position.x;
+					sumZ += position.z;
+				}
+				centroid = new Vec3(sumX / crowdPositions.size(), this.companion.getY(),
+						sumZ / crowdPositions.size());
+			}
+			LivingEntity farthest = null;
+			double farthestDistance = -1.0;
+			for (LivingEntity hostile : crowd) {
+				double dist = hostile.position().distanceToSqr(centroid);
+				if (dist > farthestDistance) {
+					farthestDistance = dist;
+					farthest = hostile;
+				}
+			}
+			if (farthest != null && farthest != target && farthest.isAlive()) {
+				this.companion.setTarget(farthest);
+				target = farthest;
+				tracker.record(tick, "combat",
+						"retargeted to perimeter threat (" + farthest.getName().getString() + ")");
+			}
+		}
+
 		double distance = this.companion.distanceTo(target);
 		double healthRatio = this.companion.getHealth() / this.companion.getMaxHealth();
 
-		// --- Self-preservation: low HP, or a creeper swelling/too close. ---
+		// --- Self-preservation: low HP, or a creep whose fuse is burning. ---
 		Creeper creeper = this.nearestCreeper(CREEPER_SCAN_RANGE);
-		// Creeper swell kiting (spec item 6): flee ONLY while the creep is
-		// primed (swelling > 0.05) or inside the 3.2-block too-close ring;
-		// a cold creep in range is a normal APPROACH/ATTACK.
-		boolean creeperThreat = creeper != null
-				&& (creeper.getSwelling(1.0F) > 0.05F
-						|| this.companion.distanceTo(creeper) <= CREEPER_TOO_CLOSE);
+		if (this.creeperStrikeLinger > 0) {
+			this.creeperStrikeLinger--;
+		}
+		// Creeper fuse cycle (spec item 5): flee ONLY while swell > 0.05 or
+		// for a short window after a strike; an unprimed creep in range is a
+		// normal APPROACH/ATTACK, and the fight re-engages once swell == 0.
+		boolean fuseBurning = creeper != null && creeper.getSwelling(1.0F) > 0.05F;
+		boolean creeperThreat = creeper != null && (fuseBurning || this.creeperStrikeLinger > 0);
+		if (this.fleeFromCreeper && !creeperThreat && healthRatio > CombatTactics.FLEE_HEALTH_RATIO) {
+			// Fuse went cold: drop the creeper flee and re-engage (spec item 5).
+			this.fleeTicks = 0;
+			this.fleeFromCreeper = false;
+			tracker.record(tick, "flee", "creeper fuse cold — re-engaging");
+		}
 		if (healthRatio <= CombatTactics.FLEE_HEALTH_RATIO || creeperThreat) {
 			if (this.fleeTicks <= 0) {
 				this.fleeTicks = FLEE_DURATION_TICKS;
 				this.fleeRepathCooldown = 0;
-				String reason = creeperThreat ? "creeper nearby" : "health critical ("
+				this.fleeFromCreeper = creeperThreat;
+				String reason = creeperThreat ? "creeper fuse burning" : "health critical ("
 						+ (int) Math.round(healthRatio * 100.0) + "%)";
 				tracker.record(tick, "flee", reason + " — escaping");
 			}
 		} else if (this.fleeTicks > 0) {
 			this.fleeTicks--;
+			if (this.fleeTicks == 0) {
+				this.fleeFromCreeper = false;
+			}
 		}
 
 		CombatTactics.Mode mode = this.fleeTicks > 0
@@ -207,8 +304,18 @@ public class CompanionCombatGoal extends Goal {
 			this.companion.swingForAttack(InteractionHand.MAIN_HAND);
 			this.companion.doHurtTarget(getServerLevel(this.companion), target);
 			this.attackCooldown = ATTACK_COOLDOWN_TICKS;
+			// Hunger (spec item 9): landing a blow burns exhaustion.
+			this.companion.getFoodData().addExhaustion(0.1F);
+			if (target instanceof Creeper) {
+				// Right after a strike on a creep: keep retreating a little
+				// even if the swell has not started yet (spec item 5).
+				this.creeperStrikeLinger = CREEPER_STRIKE_LINGER_TICKS;
+			}
 			tracker.record(tick, "attack", "struck " + target.getName().getString() + " — pulling back");
 			this.sweepClusterKnockback(tracker, tick);
+			// Post-strike kite (spec item 6): after every strike, pull away
+			// from the crowd centroid instead of holding position.
+			this.kiteAwayFromCrowd(tracker, tick);
 		} else {
 			this.moveToTarget(target, APPROACH_SPEED);
 		}
@@ -455,9 +562,22 @@ public class CompanionCombatGoal extends Goal {
 	 * mobs hunting this companion (combat spec item 9).
 	 */
 	private List<Vec3> collectThreatPositions() {
-		AABB box = this.companion.getBoundingBox().inflate(CombatTactics.CROWD_RADIUS);
-		LivingEntity target = this.companion.getTarget();
 		List<Vec3> positions = new ArrayList<>();
+		for (LivingEntity entity : this.collectThreats(CombatTactics.CROWD_RADIUS)) {
+			positions.add(entity.position());
+		}
+		return positions;
+	}
+
+	/**
+	 * Hostile entities (the target plus mobs hunting this companion) within
+	 * {@code radius} blocks — the entity form used for crowd retargeting
+	 * (spec item 6).
+	 */
+	private List<LivingEntity> collectThreats(double radius) {
+		AABB box = this.companion.getBoundingBox().inflate(radius);
+		LivingEntity target = this.companion.getTarget();
+		List<LivingEntity> threats = new ArrayList<>();
 		for (LivingEntity entity : this.companion.level().getEntitiesOfClass(LivingEntity.class, box)) {
 			if (!entity.isAlive() || entity == this.companion) {
 				continue;
@@ -465,10 +585,101 @@ public class CompanionCombatGoal extends Goal {
 			boolean hostile = entity == target
 					|| (entity instanceof Mob mob && mob.getTarget() == this.companion);
 			if (hostile) {
-				positions.add(entity.position());
+				threats.add(entity);
 			}
 		}
-		return positions;
+		return threats;
+	}
+
+	/**
+	 * Any live enemy within {@code radius} blocks (plus the current target) —
+	 * the crowd pool used for perimeter retargeting (spec item 6).
+	 */
+	private List<LivingEntity> collectHostiles(double radius) {
+		AABB box = this.companion.getBoundingBox().inflate(radius);
+		LivingEntity target = this.companion.getTarget();
+		List<LivingEntity> hostiles = new ArrayList<>();
+		for (LivingEntity entity : this.companion.level().getEntitiesOfClass(LivingEntity.class, box,
+				candidate -> candidate.isAlive() && candidate != this.companion
+						&& (candidate instanceof Enemy || candidate == target))) {
+			hostiles.add(entity);
+		}
+		return hostiles;
+	}
+
+	/**
+	 * Nearest hostile at/near the water surface within {@code radius} blocks
+	 * (spec item 4): enemies underwater never count as surface threats.
+	 */
+	private @Nullable LivingEntity nearestSurfaceThreat(double radius) {
+		AABB box = this.companion.getBoundingBox().inflate(radius);
+		LivingEntity nearest = null;
+		double nearestDistance = radius * radius;
+		for (LivingEntity entity : this.companion.level().getEntitiesOfClass(LivingEntity.class, box,
+				candidate -> candidate.isAlive() && candidate instanceof Enemy && !candidate.isUnderWater())) {
+			double distance = this.companion.distanceToSqr(entity);
+			if (distance <= nearestDistance) {
+				nearestDistance = distance;
+				nearest = entity;
+			}
+		}
+		return nearest;
+	}
+
+	/**
+	 * Post-strike kite (spec item 6): navigation target that pulls the
+	 * companion away from the crowd centroid after every strike.
+	 */
+	private void kiteAwayFromCrowd(CompanionDebugTracker tracker, int tick) {
+		List<LivingEntity> crowd = this.collectThreats(6.0);
+		if (crowd.isEmpty()) {
+			return;
+		}
+		List<Vec3> positions = new ArrayList<>(crowd.size());
+		for (LivingEntity hostile : crowd) {
+			positions.add(hostile.position());
+		}
+		Vec3 centroid = CombatTactics.crowdCentroid(this.companion.position(), positions);
+		if (centroid.equals(Vec3.ZERO)) {
+			return;
+		}
+		Vec3 destination = CombatTactics.strikeKiteDestination(this.companion.position(), centroid,
+				KITE_RING_DISTANCE);
+		this.companion.getNavigation().moveTo(destination.x, destination.y, destination.z, FLEE_SPEED);
+		tracker.record(tick, "combat", "post-strike kite away from crowd centroid");
+	}
+
+	/**
+	 * Nearest dry standing spot within 16 blocks for the 70% deep-target
+	 * shore roll (spec item 4): a safe floor whose stand-up cell is neither
+	 * water nor blocked.
+	 */
+	private @Nullable Vec3 findNearestShore() {
+		Level level = this.companion.level();
+		int originY = net.minecraft.util.Mth.floor(this.companion.getY());
+		for (int radius = 2; radius <= 16; radius++) {
+			for (int step = 0; step < 24; step++) {
+				double angle = step * Math.PI / 12.0;
+				int x = net.minecraft.util.Mth.floor(this.companion.getX() + Math.cos(angle) * radius);
+				int z = net.minecraft.util.Mth.floor(this.companion.getZ() + Math.sin(angle) * radius);
+				for (int dy = -3; dy <= 5; dy++) {
+					BlockPos floorPos = new BlockPos(x, originY + dy, z);
+					if (!HazardScanner.isSafeFloor(level, floorPos)) {
+						continue;
+					}
+					BlockPos standPos = floorPos.above();
+					if (!level.getBlockState(standPos).getFluidState().isEmpty()) {
+						continue;
+					}
+					if (!HazardScanner.isPassable(level, standPos)
+							|| !HazardScanner.isPassable(level, standPos.above())) {
+						continue;
+					}
+					return Vec3.atCenterOf(standPos);
+				}
+			}
+		}
+		return null;
 	}
 
 	/**

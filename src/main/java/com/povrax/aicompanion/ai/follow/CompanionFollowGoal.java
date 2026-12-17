@@ -73,6 +73,11 @@ public class CompanionFollowGoal extends Goal {
 		if (this.owner == null || this.companion.unableToMoveToOwner()) {
 			return false;
 		}
+		if (this.companion.isOrderedToSit()) {
+			// Strict sit/stand sync (spec item 1): a seated companion
+			// NEVER follows, even mid-route.
+			return false;
+		}
 		if (this.companion.getParkourRoute() != null) {
 			// Keep driving the parkour route even while navigation idles.
 			return true;

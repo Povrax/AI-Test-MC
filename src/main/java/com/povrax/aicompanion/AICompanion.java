@@ -4,11 +4,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.povrax.aicompanion.ai.CompanionBrain;
+import com.povrax.aicompanion.ai.CompanionMonsterAggro;
 import com.povrax.aicompanion.ai.debug.CompanionDebugSessions;
 import com.povrax.aicompanion.command.CompanionCommand;
 import com.povrax.aicompanion.event.CompanionChatListener;
 import com.povrax.aicompanion.network.CompanionNetwork;
 import com.povrax.aicompanion.registry.ModItems;
+import com.povrax.aicompanion.registry.ModMenus;
 
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
@@ -33,6 +35,10 @@ public final class AICompanion implements ModInitializer {
 	@Override
 	public void onInitialize() {
 		ModItems.register();
+		// Companion inventory menu type (spec item 8).
+		ModMenus.register();
+		// Monsters aggro onto companions like players (spec item 7).
+		CompanionMonsterAggro.register();
 
 		// Vanilla's spawn-egg tab key is private; recreate it from its vanilla id.
 		ResourceKey<CreativeModeTab> spawnEggsTab = ResourceKey.create(

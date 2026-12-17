@@ -12,10 +12,12 @@ import com.povrax.aicompanion.client.render.CompanionRenderLayer;
 import com.povrax.aicompanion.client.render.CompanionModel;
 import com.povrax.aicompanion.client.render.CompanionRenderer;
 import com.povrax.aicompanion.client.screen.CompanionConfigScreen;
+import com.povrax.aicompanion.client.screen.CompanionInventoryScreen;
 import com.povrax.aicompanion.client.voice.VoskSpeechRecognizer;
 import com.povrax.aicompanion.entity.CompanionEntity;
 import com.povrax.aicompanion.network.CompanionNetwork;
 import com.povrax.aicompanion.registry.ModEntities;
+import com.povrax.aicompanion.registry.ModMenus;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -30,8 +32,10 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.core.registries.BuiltInClientRegistries;
 import net.minecraft.client.core.registries.ClientRegistries;
 import net.minecraft.client.gui.components.toasts.SystemToast;
+import net.minecraft.client.gui.screens.MenuScreens;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.core.Registry;
+import net.minecraft.core.WritableRegistry;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -62,6 +66,14 @@ public final class AICompanionClient implements ClientModInitializer {
 		EntityRendererProvider<CompanionEntity> rendererProvider = CompanionRenderer::new;
 		Registry.register(BuiltInClientRegistries.ENTITY_RENDERER, rendererKey, rendererProvider);
 
+		// Companion inventory screen (spec item 8): register the screen
+		// factory for our extended menu type the way the fabric menu
+		// testmod does (MenuScreens.register over MENU_SCREEN).
+		MenuScreens.register(
+				(WritableRegistry<MenuScreens.ScreenConstructor<?, ?>>) BuiltInClientRegistries.MENU_SCREEN,
+				ModMenus.COMPANION_INVENTORY,
+				CompanionInventoryScreen::new);
+
 		HudElementRegistry.attachElementBefore(
 				VanillaHudElements.CHAT,
 				Identifier.fromNamespaceAndPath(AICompanion.MOD_ID, "companion_card"),
@@ -82,7 +94,8 @@ public final class AICompanionClient implements ClientModInitializer {
 
 		ClientPlayNetworking.registerGlobalReceiver(CompanionNetwork.CompanionStatePayload.TYPE, (payload, context) ->
 				context.client().execute(() -> CompanionClientState.update(
-						payload.entityId(), payload.name(), payload.personality(), payload.emote(), payload.health(), payload.distance())));
+						payload.entityId(), payload.name(), payload.personality(), payload.emote(),
+						payload.health(), payload.distance(), payload.foodLevel(), payload.armor())));
 
 		ClientPlayNetworking.registerGlobalReceiver(CompanionNetwork.CompanionReplyPayload.TYPE, (payload, context) ->
 				context.client().execute(() -> {

@@ -3,11 +3,22 @@ package com.povrax.aicompanion.client.render;
 import com.povrax.aicompanion.AICompanion;
 import com.povrax.aicompanion.entity.CompanionEntity;
 
+import net.minecraft.client.model.HumanoidModel;
+import net.minecraft.client.model.geom.ModelLayers;
+import net.minecraft.client.renderer.entity.ArmorModelSet;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.client.renderer.entity.HumanoidMobRenderer;
+import net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer;
 import net.minecraft.resources.Identifier;
 
-/** Renders the companion using its humanoid model and per-personality texture. */
+/**
+ * Renders the companion using its humanoid model and per-personality texture.
+ *
+ * <p>Equipment rendering (spec item 8): the base {@link HumanoidMobRenderer}
+ * already attaches {@code ItemInHandLayer} (held weapon/tool/trident), and
+ * this renderer adds the {@link HumanoidArmorLayer} so armor pieces show up
+ * on the 4 armor slots.
+ */
 public class CompanionRenderer extends HumanoidMobRenderer<CompanionEntity, CompanionRenderState, CompanionModel> {
 	private static final Identifier[] TEXTURES = new Identifier[] {
 			texture("cheerful"),
@@ -18,6 +29,10 @@ public class CompanionRenderer extends HumanoidMobRenderer<CompanionEntity, Comp
 
 	public CompanionRenderer(EntityRendererProvider.Context context) {
 		super(context, new CompanionModel(context.bakeLayer(CompanionRenderLayer.MAIN)), 0.4F);
+		// Spec item 8: player-style armor layer over the humanoid model.
+		addLayer(new HumanoidArmorLayer<>(this,
+				ArmorModelSet.bake(ModelLayers.PLAYER_ARMOR, context.getModelSet(), HumanoidModel::new),
+				context.getEquipmentRenderer()));
 	}
 
 	private static Identifier texture(String name) {

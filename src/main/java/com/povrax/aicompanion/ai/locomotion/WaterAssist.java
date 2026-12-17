@@ -14,16 +14,64 @@ public final class WaterAssist {
 	/** Vertical dive/climb speed cap, blocks/tick. */
 	private static final double DIVE_VERTICAL_SPEED = 0.15;
 
+	// --- Aquatic survival (spec item 4) ---
+	/** Below this air supply the companion aborts dives and swims up. */
+	public static final int AIR_DIVE_CANCEL = 90;
+	/** Air supply that must be regained before diving resumes. */
+	public static final int AIR_ASCEND_UNTIL = 240;
+	/** Vertical swim-up speed while surfacing for air (spec: 0.28). */
+	public static final double SURFACE_ASCENT_SPEED = 0.28;
+	/** A target deeper than this below the companion is ignored (spec: 3.5). */
+	public static final double DEEP_TARGET_DROP = 3.5;
+	/** Hostiles this close at the surface keep the companion engaged (spec: 5.0). */
+	public static final double SURFACE_THREAT_RADIUS = 5.0;
+	/** Probability of making for dry shore after ignoring a deep target (spec: 70%). */
+	public static final double SHORE_CHANCE = 0.70;
+
 	private WaterAssist() {
 	}
 
+	/** True when the companion must cancel a dive and swim for air (spec item 4). */
+	public static boolean needsAir(int airSupply) {
+		return airSupply < AIR_DIVE_CANCEL;
+	}
+
+	/** True once the low-oxygen ascent may stop (spec item 4). */
+	public static boolean airRestored(int airSupply) {
+		return airSupply >= AIR_ASCEND_UNTIL;
+	}
+
+	/** True when the target hangs deep below the companion (spec item 4). */
+	public static boolean isDeepTarget(double selfY, double targetY) {
+		return selfY - targetY > DEEP_TARGET_DROP;
+	}
+
 	/**
-	 * True when the companion should hop up onto land: swimming, physically
-	 * colliding with a block, and actually heading somewhere (a target or its
-	 * owner).
+	 * True when a hostile sits at or near the surface within
+	 * {@value #SURFACE_THREAT_RADIUS} blocks — the companion must not dive
+	 * while one is around (spec item 4).
 	 */
-	public static boolean shouldClimb(boolean inWater, boolean horizontalCollision, boolean hasDestination) {
-		return inWater && horizontalCollision && hasDestination;
+	public static boolean isSurfaceThreat(double selfX, double selfY, double selfZ,
+			double threatX, double threatY, double threatZ, boolean threatUnderWater) {
+		if (threatUnderWater) {
+			return false;
+		}
+		double dx = threatX - selfX;
+		double dy = threatY - selfY;
+		double dz = threatZ - selfZ;
+		return dx * dx + dy * dy + dz * dz <= SURFACE_THREAT_RADIUS * SURFACE_THREAT_RADIUS;
+	}
+
+	/**
+	 * True when the companion should swim up for air: it is in water with a
+	 * low air supply, or still below {@value #AIR_ASCEND_UNTIL} air after a
+	 * low-oxygen ascent started (spec item 4).
+	 */
+	public static boolean shouldAscendForAir(boolean inWater, int airSupply, boolean ascendingForAir) {
+		if (!inWater) {
+			return false;
+		}
+		return ascendingForAir ? !airRestored(airSupply) : needsAir(airSupply);
 	}
 
 	/**

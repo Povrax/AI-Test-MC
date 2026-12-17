@@ -152,6 +152,11 @@ public final class ParkourPlanner {
 		// Walk edges: 8 neighbours, flat or down only (drops ≤ 3 come from the
 		// floor-scan depth). Step-ups above the vanilla step height are
 		// physically impossible to walk, so they become jump edges below.
+		//
+		// Diagonal corner-to-corner moves (|dx| == |dz| == 1, gain == 0) are
+		// allowed even when the two orthogonal side cells are air/drops
+		// (spec item 2): only the diagonal landing itself needs a safe floor
+		// and passable headroom — corner cuts across void corners must route.
 		for (int dx = -1; dx <= 1; dx++) {
 			for (int dz = -1; dz <= 1; dz++) {
 				if (dx == 0 && dz == 0) {

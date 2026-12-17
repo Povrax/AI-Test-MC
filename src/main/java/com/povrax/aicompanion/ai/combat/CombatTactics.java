@@ -132,4 +132,17 @@ public final class CombatTactics {
 		}
 		return new Vec3(sumX / count, selfPos.y, sumZ / count);
 	}
+
+	/**
+	 * Destination that pulls the companion {@code distance} blocks away from
+	 * the crowd centroid on the XZ plane (spec item 6: every strike is
+	 * followed by a kite step away from the crowd).
+	 */
+	public static Vec3 strikeKiteDestination(Vec3 selfPos, Vec3 centroid, double distance) {
+		Vec3 away = selfPos.subtract(centroid).multiply(1.0, 0.0, 1.0);
+		if (away.lengthSqr() < 1.0E-4) {
+			return selfPos;
+		}
+		return selfPos.add(away.normalize().scale(distance));
+	}
 }

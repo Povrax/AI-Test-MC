@@ -12,30 +12,42 @@ import com.povrax.aicompanion.ai.follow.CompanionFollowGoal;
 import com.povrax.aicompanion.ai.follow.CompanionTemptGoal;
 import com.povrax.aicompanion.ai.locomotion.CompanionLocomotion;
 import com.povrax.aicompanion.ai.locomotion.ParkourRoute;
+import com.povrax.aicompanion.inventory.CompanionMenu;
 import com.povrax.aicompanion.registry.ModEntities;
 
+import net.fabricmc.fabric.api.menu.v1.ExtendedMenuProvider;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
 import net.minecraft.network.syncher.SynchedEntityData;
+import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.DifficultyInstance;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.ContainerHelper;
+import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.AgeableMob;
 import net.minecraft.world.entity.AnimationState;
 import net.minecraft.world.entity.EntityDimensions;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.SpawnGroupData;
 import net.minecraft.world.entity.TamableAnimal;
+import net.minecraft.world.entity.ai.attributes.AttributeInstance;
+import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.level.pathfinder.PathType;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.entity.ai.goal.WrappedGoal;
@@ -64,7 +76,19 @@ import net.minecraft.world.phys.Vec3;
  * The AI Companion: a friendly, tamable humanoid buddy that chats, emotes with
  * procedural body language and follows its owner around.
  */
-public class CompanionEntity extends TamableAnimal {
+public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvider<CompanionMenu.Data> {
+	/** Backpack rows: 27 main storage slots (spec item 8). */
+	public static final int BACKPACK_SIZE = 27;
+	/** Inventory slot indices inside the 33-slot companion container (spec item 8). */
+	public static final int SLOT_HEAD = 27;
+	public static final int SLOT_CHEST = 28;
+	public static final int SLOT_LEGS = 29;
+	public static final int SLOT_FEET = 30;
+	public static final int SLOT_MAINHAND = 31;
+	public static final int SLOT_OFFHAND = 32;
+	/** 27 backpack + 4 armor + main-hand + off-hand (spec item 8). */
+	public static final int INVENTORY_SIZE = 33;
+
 	private static final EntityDataAccessor<Integer> DATA_PERSONALITY = SynchedEntityData.defineId(
 			CompanionEntity.class, EntityDataSerializers.INT);
 	private static final EntityDataAccessor<Integer> DATA_EMOTE = SynchedEntityData.defineId(
@@ -75,6 +99,12 @@ public class CompanionEntity extends TamableAnimal {
 			CompanionEntity.class, EntityDataSerializers.INT);
 	private static final EntityDataAccessor<Optional<Component>> DATA_LAST_REPLY = SynchedEntityData.defineId(
 			CompanionEntity.class, EntityDataSerializers.OPTIONAL_COMPONENT);
+	private static final EntityDataAccessor<Integer> DATA_FOOD_LEVEL = SynchedEntityData.defineId(
+			CompanionEntity.class, EntityDataSerializers.INT);
+	private static final EntityDataAccessor<Float> DATA_FOOD_SATURATION = SynchedEntityData.defineId(
+			CompanionEntity.class, EntityDataSerializers.FLOAT);
+	private static final EntityDataAccessor<Float> DATA_FOOD_EXHAUSTION = SynchedEntityData.defineId(
+			CompanionEntity.class, EntityDataSerializers.FLOAT);
 
 	/** Client-side animation state, restarted whenever {@link #getEmoteSerial()} changes. */
 	public final AnimationState emoteAnimationState = new AnimationState();
@@ -93,6 +123,23 @@ public class CompanionEntity extends TamableAnimal {
 
 	/** Earliest tick a new parkour plan may be attempted after a failure. */
 	private int parkourRetryUntil;
+
+	/**
+	 * Persistent 33-slot companion inventory (spec item 8): 27 backpack,
+	 * 4 armor, main-hand and off-hand. Every change re-mirrors the equipment
+	 * into the native mob slots (for rendering) and refreshes the attribute
+	 * bonuses.
+	 */
+	private final SimpleContainer inventory = new SimpleContainer(INVENTORY_SIZE) {
+		@Override
+		public void setChanged() {
+			super.setChanged();
+			syncEquipmentFromInventory();
+		}
+	};
+
+	/** Hunger system (spec item 9): food level, saturation, exhaustion. */
+	private final CompanionFoodData foodData = new CompanionFoodData();
 
 	public CompanionEntity(EntityType<? extends CompanionEntity> type, Level level) {
 		super(type, level);
@@ -212,7 +259,10 @@ public class CompanionEntity extends TamableAnimal {
 				.add(Attributes.MOVEMENT_SPEED, 0.3)
 				.add(Attributes.ATTACK_DAMAGE, 2.0)
 				.add(Attributes.FOLLOW_RANGE, 24.0)
-				.add(Attributes.STEP_HEIGHT, 0.6);
+				.add(Attributes.STEP_HEIGHT, 0.6)
+				// Equipment bonuses (spec item 8): base 0, gear adds on top.
+				.add(Attributes.ARMOR, 0.0)
+				.add(Attributes.ARMOR_TOUGHNESS, 0.0);
 	}
 
 	@Override
@@ -243,6 +293,9 @@ public class CompanionEntity extends TamableAnimal {
 		builder.define(DATA_EMOTE_TICKS, 0);
 		builder.define(DATA_EMOTE_SERIAL, 0);
 		builder.define(DATA_LAST_REPLY, Optional.empty());
+		builder.define(DATA_FOOD_LEVEL, 20);
+		builder.define(DATA_FOOD_SATURATION, 5.0F);
+		builder.define(DATA_FOOD_EXHAUSTION, 0.0F);
 	}
 
 	// ------------------------------------------------------------------
@@ -305,16 +358,28 @@ public class CompanionEntity extends TamableAnimal {
 	}
 
 	/**
-	 * Standing up always cancels a running SIT_DOWN emote (spec item 2):
-	 * the emote would otherwise keep driving the seated pose after the
-	 * order cleared.
+	 * Strict sit/stand synchronisation (spec item 1):
+	 *
+	 * <ul>
+	 *   <li>{@code true} → stop navigation immediately; the pose/render
+	 *       state follow {@link #isSeated()} which reads the order;</li>
+	 *   <li>{@code false} → immediately {@link #stopEmote()} so no lingering
+	 *       SIT_DOWN can hold the companion down, and the pose returns to
+	 *       {@link Pose#STANDING}.</li>
+	 * </ul>
 	 */
 	@Override
 	public void setOrderedToSit(boolean orderedToSit) {
 		super.setOrderedToSit(orderedToSit);
-		if (!this.isOrderedToSit() && this.getEmote() == CompanionEmote.SIT_DOWN) {
+		if (this.isOrderedToSit()) {
+			this.jumping = false;
+			this.getNavigation().stop();
+		} else {
+			// Standing up always cancels the running emote (spec item 1):
+			// a lingering SIT_DOWN would keep driving the seated pose.
 			this.stopEmote();
 		}
+		this.applyEmotePose();
 	}
 
 	/** Makes the entity's pose and hitbox match its current emote / sitting order. */
@@ -368,6 +433,40 @@ public class CompanionEntity extends TamableAnimal {
 	}
 
 	// ------------------------------------------------------------------
+	// Inventory / hunger (spec items 8 & 9)
+	// ------------------------------------------------------------------
+
+	/** The persistent 33-slot companion inventory (spec item 8). */
+	public SimpleContainer getInventory() {
+		return this.inventory;
+	}
+
+	/** Server-side hunger state (spec item 9). */
+	public CompanionFoodData getFoodData() {
+		return this.foodData;
+	}
+
+	/** Synced food level for the HUD / inventory screen (0..20). */
+	public int getFoodLevel() {
+		return this.entityData.get(DATA_FOOD_LEVEL);
+	}
+
+	/** Synced saturation for the HUD / inventory screen. */
+	public float getFoodSaturation() {
+		return this.entityData.get(DATA_FOOD_SATURATION);
+	}
+
+	/** Synced exhaustion for the HUD / inventory screen. */
+	public float getFoodExhaustion() {
+		return this.entityData.get(DATA_FOOD_EXHAUSTION);
+	}
+
+	/** Current armor points contributed by equipped gear (spec item 8). */
+	public int getArmorValue() {
+		return (int) Math.round(this.getAttributeValue(Attributes.ARMOR));
+	}
+
+	// ------------------------------------------------------------------
 	// Dimensions / poses
 	// ------------------------------------------------------------------
 
@@ -404,6 +503,15 @@ public class CompanionEntity extends TamableAnimal {
 					this.stopEmote();
 				}
 				this.applyEmotePose();
+				this.foodData.tick(this);
+				if (this.foodData.autoEat(this)) {
+					this.debugTracker.record(this.tickCount, "hunger",
+							"auto-ate (food " + this.foodData.getFoodLevel() + ")");
+				}
+				// Mirror the hunger values into synched data for the client.
+				this.entityData.set(DATA_FOOD_LEVEL, this.foodData.getFoodLevel());
+				this.entityData.set(DATA_FOOD_SATURATION, this.foodData.getSaturation());
+				this.entityData.set(DATA_FOOD_EXHAUSTION, this.foodData.getExhaustion());
 				this.locomotion.tick(this);
 				this.debugTracker.finalizeTick(this);
 			}
@@ -440,7 +548,17 @@ public class CompanionEntity extends TamableAnimal {
 				}
 			}
 
+			if (this.isOwnedBy(player) && player.isShiftKeyDown()) {
+				// Spec item 8: shift+right-click by the owner opens the
+				// companion inventory screen (3D preview + equipment GUI).
+				if (!this.level().isClientSide()) {
+					player.openMenu(this);
+				}
+				return InteractionResult.SUCCESS.withoutItem();
+			}
+
 			if (this.isOwnedBy(player)) {
+				// Plain right-click keeps the sit/stand toggle (spec item 8).
 				this.setOrderedToSit(!this.isOrderedToSit());
 				this.jumping = false;
 				this.getNavigation().stop();
@@ -484,6 +602,8 @@ public class CompanionEntity extends TamableAnimal {
 	public boolean hurtServer(ServerLevel level, DamageSource source, float damage) {
 		boolean result = super.hurtServer(level, source, damage);
 		if (result) {
+			// Hunger (spec item 9): trading blows burns exhaustion.
+			this.foodData.addExhaustion(0.1F);
 			String attacker = source.getEntity() != null
 					? source.getEntity().getName().getString()
 					: (source.getDirectEntity() != null
@@ -561,6 +681,10 @@ public class CompanionEntity extends TamableAnimal {
 		output.putString("Emote", this.getEmote().name());
 		output.putInt("EmoteTicks", this.getEmoteTicks());
 		output.putInt("EmoteSerial", this.getEmoteSerial());
+		// Spec item 8: full 33-slot inventory (slot indices preserved).
+		ContainerHelper.saveAllItems(output, this.inventory.getItems());
+		// Spec item 9: hunger state.
+		this.foodData.addAdditionalSaveData(output);
 	}
 
 	@Override
@@ -579,6 +703,123 @@ public class CompanionEntity extends TamableAnimal {
 		this.entityData.set(DATA_EMOTE, emote.ordinal());
 		this.entityData.set(DATA_EMOTE_TICKS, input.getIntOr("EmoteTicks", 0));
 		this.entityData.set(DATA_EMOTE_SERIAL, input.getIntOr("EmoteSerial", 0));
+		// Spec item 8: restore the inventory, then re-apply equipment bonuses.
+		this.inventory.clearContent();
+		ContainerHelper.loadAllItems(input, this.inventory.getItems());
+		syncEquipmentFromInventory();
+		// Spec item 9: restore hunger.
+		this.foodData.readAdditionalSaveData(input);
+		this.entityData.set(DATA_FOOD_LEVEL, this.foodData.getFoodLevel());
+		this.entityData.set(DATA_FOOD_SATURATION, this.foodData.getSaturation());
+		this.entityData.set(DATA_FOOD_EXHAUSTION, this.foodData.getExhaustion());
 		this.applyEmotePose();
+	}
+
+	// ------------------------------------------------------------------
+	// Equipment application (spec item 8)
+	// ------------------------------------------------------------------
+
+	/**
+	 * Mirrors the inventory's armor/hand slots into the native mob equipment
+	 * slots (so the renderer sees them) and refreshes the armor / attack
+	 * attribute bonuses contributed by the gear.
+	 */
+	private void syncEquipmentFromInventory() {
+		if (this.level() == null || this.level().isClientSide()) {
+			return;
+		}
+		this.setItemSlot(EquipmentSlot.HEAD, this.inventory.getItem(SLOT_HEAD).copy());
+		this.setItemSlot(EquipmentSlot.CHEST, this.inventory.getItem(SLOT_CHEST).copy());
+		this.setItemSlot(EquipmentSlot.LEGS, this.inventory.getItem(SLOT_LEGS).copy());
+		this.setItemSlot(EquipmentSlot.FEET, this.inventory.getItem(SLOT_FEET).copy());
+		this.setItemSlot(EquipmentSlot.MAINHAND, this.inventory.getItem(SLOT_MAINHAND).copy());
+		this.setItemSlot(EquipmentSlot.OFFHAND, this.inventory.getItem(SLOT_OFFHAND).copy());
+		updateEquipmentAttributes();
+	}
+
+	/**
+	 * Applies armor, armor toughness and held attack-damage bonuses from the
+	 * equipped stacks as transient attribute modifiers (spec item 8).
+	 */
+	private void updateEquipmentAttributes() {
+		double armor = 0.0;
+		double toughness = 0.0;
+		double attackDamage = 0.0;
+		ItemStack[] stacks = {
+				this.inventory.getItem(SLOT_HEAD),
+				this.inventory.getItem(SLOT_CHEST),
+				this.inventory.getItem(SLOT_LEGS),
+				this.inventory.getItem(SLOT_FEET),
+				this.inventory.getItem(SLOT_MAINHAND),
+				this.inventory.getItem(SLOT_OFFHAND),
+		};
+		EquipmentSlot[] slots = {
+				EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS,
+				EquipmentSlot.FEET, EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND,
+		};
+		final double[] sums = new double[3];
+		for (int i = 0; i < stacks.length; i++) {
+			ItemStack stack = stacks[i];
+			EquipmentSlot slot = slots[i];
+			stack.forEachModifier(slot, (attribute, modifier) -> {
+				if (attribute.equals(Attributes.ARMOR)) {
+					sums[0] += modifier.amount();
+				} else if (attribute.equals(Attributes.ARMOR_TOUGHNESS)) {
+					sums[1] += modifier.amount();
+				} else if (attribute.equals(Attributes.ATTACK_DAMAGE)) {
+					sums[2] += modifier.amount();
+				}
+			});
+		}
+		armor = sums[0];
+		toughness = sums[1];
+		attackDamage = sums[2];
+		applyEquipmentModifier(Attributes.ARMOR, "companion_armor", armor);
+		applyEquipmentModifier(Attributes.ARMOR_TOUGHNESS, "companion_armor_toughness", toughness);
+		applyEquipmentModifier(Attributes.ATTACK_DAMAGE, "companion_weapon_damage", attackDamage);
+	}
+
+	private void applyEquipmentModifier(net.minecraft.holder.Holder<net.minecraft.world.entity.ai.attributes.Attribute> attribute,
+			String key, double amount) {
+		AttributeInstance instance = this.getAttribute(attribute);
+		if (instance == null) {
+			return;
+		}
+		Identifier id = Identifier.fromNamespaceAndPath(AICompanion.MOD_ID, key);
+		instance.removeModifier(id);
+		if (amount != 0.0) {
+			instance.addTransientModifier(new AttributeModifier(id, amount, AttributeModifier.Operation.ADD_VALUE));
+		}
+	}
+
+	// ------------------------------------------------------------------
+	// Death drops (spec item 8) + menu provider (spec item 8)
+	// ------------------------------------------------------------------
+
+	@Override
+	protected void dropCustomDeathLoot(ServerLevel level, DamageSource source, boolean killedByPlayer) {
+		// The companion inventory drops through dropEquipment below; skip the
+		// vanilla native-equipment roll so mirrored gear never drops twice.
+	}
+
+	@Override
+	protected void dropEquipment(ServerLevel level) {
+		for (int slot = 0; slot < INVENTORY_SIZE; slot++) {
+			ItemStack stack = this.inventory.getItem(slot);
+			if (!stack.isEmpty()) {
+				spawnAtLocation(level, stack);
+			}
+		}
+		this.inventory.clearContent();
+	}
+
+	@Override
+	public CompanionMenu.Data getScreenOpeningData(ServerPlayer player) {
+		return new CompanionMenu.Data(this.getId());
+	}
+
+	@Override
+	public AbstractContainerMenu createMenu(int containerId, Inventory playerInventory, Player player) {
+		return new CompanionMenu(containerId, playerInventory, this);
 	}
 }
