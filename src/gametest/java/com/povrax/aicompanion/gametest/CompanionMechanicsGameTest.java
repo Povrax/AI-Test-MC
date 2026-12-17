@@ -250,16 +250,16 @@ public final class CompanionMechanicsGameTest {
 		helper.assertTrue(CompanionCombatGoal.isSafeDodgeLanding(helper.getLevel(), from, new Vec3(0.0, 0.0, 1.0)),
 				Component.literal("open stone must be a safe dodge landing"));
 		// +x lands on a lava floor: rejected.
-		helper.setBlock(helper.absolutePos(new BlockPos(3, 0, 4)), Blocks.LAVA);
-		helper.setBlock(helper.absolutePos(new BlockPos(3, 1, 4)), Blocks.LAVA);
+		helper.setBlock(new BlockPos(3, 0, 4), Blocks.LAVA);
+		helper.setBlock(new BlockPos(3, 1, 4), Blocks.LAVA);
 		helper.assertFalse(CompanionCombatGoal.isSafeDodgeLanding(helper.getLevel(), from, new Vec3(1.0, 0.0, 0.0)),
 				Component.literal("a lava landing must be rejected"));
 		// -z lands on powder snow at the feet block: rejected.
-		helper.setBlock(helper.absolutePos(new BlockPos(1, 1, 3)), Blocks.POWDER_SNOW);
+		helper.setBlock(new BlockPos(1, 1, 3), Blocks.POWDER_SNOW);
 		helper.assertFalse(CompanionCombatGoal.isSafeDodgeLanding(helper.getLevel(), from, new Vec3(0.0, 0.0, -1.0)),
 				Component.literal("a powder-snow landing must be rejected"));
 		// -x lands where the floor was cleared: rejected (no safe floor).
-		helper.setBlock(helper.absolutePos(new BlockPos(0, 0, 4)), Blocks.AIR);
+		helper.setBlock(new BlockPos(0, 0, 4), Blocks.AIR);
 		helper.assertFalse(CompanionCombatGoal.isSafeDodgeLanding(helper.getLevel(), from, new Vec3(-1.0, 0.0, 0.0)),
 				Component.literal("a floorless landing must be rejected"));
 		helper.assertTrue(CompanionCombatGoal.DODGE_COOLDOWN_TICKS == 3,

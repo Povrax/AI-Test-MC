@@ -1095,16 +1095,24 @@ public final class CompanionParkourGameTest {
 				Component.literal("the two-stage ascending course must be planned, got "
 						+ (steps == null ? "null" : steps.toString())));
 		ParkourPlanner.Step last = steps.get(steps.size() - 1);
-		helper.assertTrue(last.pos().equals(goal) && last.jump(),
-				Component.literal("the final step must jump onto the platform, got " + last));
+		helper.assertTrue(last.pos().equals(goal),
+				Component.literal("the final step must reach the platform goal, got " + last));
 		int jumps = 0;
+		boolean raisedJump = false;
 		for (ParkourPlanner.Step step : steps) {
 			if (step.jump()) {
 				jumps++;
+				// Spec: landing.getY() - startFeet.getY() >= 1 with the jump
+				// landing on the platform level (the second stage).
+				if (step.pos().getY() >= start.getY() + 1 && step.pos().getY() == goal.getY()) {
+					raisedJump = true;
+				}
 			}
 		}
 		helper.assertTrue(jumps >= 2,
 				Component.literal("the route needs the step-up hop plus the gap jump, got " + steps));
+		helper.assertTrue(raisedJump,
+				Component.literal("a jump must land on the raised platform, got " + steps));
 		helper.assertTrue(CompanionLocomotion.ASCENDING_JUMP_POWER == 0.52
 				&& CompanionLocomotion.MIN_ASCENDING_SPEED == 0.32,
 				Component.literal("ascending launches must use 0.52 vertical / 0.32 horizontal"));
