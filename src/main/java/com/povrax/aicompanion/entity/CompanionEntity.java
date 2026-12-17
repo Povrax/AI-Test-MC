@@ -116,9 +116,12 @@ public class CompanionEntity extends TamableAnimal {
 		return this.locomotion.canLaunch();
 	}
 
-	/** Launches a momentum gap-jump along {@code heading} (boost + landing brake). */
-	public void launchParkourJump(Vec3 heading) {
-		this.locomotion.launch(this, heading);
+	/**
+	 * Launches a momentum gap-jump along {@code heading} with the launch
+	 * speed scaled to {@code gapLength} (boost + landing brake).
+	 */
+	public void launchParkourJump(Vec3 heading, int gapLength) {
+		this.locomotion.launch(this, heading, gapLength);
 	}
 
 	/**
@@ -175,7 +178,7 @@ public class CompanionEntity extends TamableAnimal {
 		this.goalSelector.addGoal(1, new SitWhenOrderedToGoal(this));
 		this.goalSelector.addGoal(2, new CookieFetchGoal(this));
 		this.goalSelector.addGoal(2, new CompanionTemptGoal(this));
-		this.goalSelector.addGoal(3, new CompanionFollowGoal(this, 6.0F, 2.0F));
+		this.goalSelector.addGoal(3, new CompanionFollowGoal(this, 3.5F, 2.0F));
 		this.goalSelector.addGoal(4, new CompanionCombatGoal(this));
 		this.goalSelector.addGoal(6, new WaterAvoidingRandomStrollGoal(this, 1.0));
 		this.goalSelector.addGoal(7, new LookAtPlayerGoal(this, Player.class, 8.0F));

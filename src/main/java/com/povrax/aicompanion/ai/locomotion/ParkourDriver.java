@@ -141,7 +141,9 @@ public final class ParkourDriver {
 					companion.launchParkourStepUp(heading);
 					tracker.record(tick, "parkour", "step-up hop -> " + node.toShortString());
 				} else {
-					companion.launchParkourJump(heading);
+					// Scale the launch to the gap the planner edge spans:
+					// 0.24 for one block, 0.32 for two, 0.40 for three.
+					companion.launchParkourJump(heading, CompanionLocomotion.estimateGapLength(horizontal));
 					tracker.record(tick, "parkour", "gap jump -> " + node.toShortString());
 				}
 			}

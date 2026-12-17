@@ -42,6 +42,22 @@ public class CompanionModel extends HumanoidModel<CompanionRenderState> {
 	public void setupAnim(CompanionRenderState state) {
 		super.setupAnim(state);
 
+		// Player-style sneaking pose — the vanilla HumanoidModel crouch block
+		// (body pitched forward, arms out, legs together, head dropped). The
+		// base applies it when state.isCrouching (driven by Pose.CROUCHING);
+		// this branch covers the shift-key state so the two never stack.
+		if (state.crouching && !state.isCrouching) {
+			this.body.xRot = 0.5F;
+			this.rightArm.xRot += 0.4F;
+			this.leftArm.xRot += 0.4F;
+			this.rightLeg.z += 4.0F;
+			this.leftLeg.z += 4.0F;
+			this.head.y += 4.2F;
+			this.body.y += 3.2F;
+			this.leftArm.y += 3.2F;
+			this.rightArm.y += 3.2F;
+		}
+
 		// Gentle procedural idle: breathing and a slight sway so it never looks frozen.
 		float age = state.ageInTicks;
 		float breathe = Mth.sin(age * 0.09F) * 0.025F;

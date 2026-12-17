@@ -10,6 +10,7 @@ import com.povrax.aicompanion.ai.locomotion.CompanionLocomotion;
 import com.povrax.aicompanion.ai.locomotion.CompanionSpeeds;
 import com.povrax.aicompanion.ai.locomotion.HazardScanner;
 import com.povrax.aicompanion.ai.locomotion.ParkourPlanner;
+import com.povrax.aicompanion.ai.locomotion.ParkourRoute;
 import com.povrax.aicompanion.ai.locomotion.WaterAssist;
 import com.povrax.aicompanion.entity.CompanionEntity;
 import com.povrax.aicompanion.registry.ModEntities;
@@ -19,6 +20,7 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -325,7 +327,8 @@ public final class CompanionParkourGameTest {
 
 		// In the middle of the corridor the opposing hazard pushes cancel, so
 		// the guardrail never stalls forward movement.
-		helper.assertTrue(HazardScanner.hazardRepulsion(helper.getLevel(), corridorFeet).lengthSqr() < 1.0E-6,
+		helper.assertTrue(HazardScanner.hazardRepulsion(helper.getLevel(), corridorFeet,
+				corridorFeet.getX() + 0.5, corridorFeet.getZ() + 0.5).lengthSqr() < 1.0E-6,
 				Component.literal("opposing corridor pushes must cancel at the centre"));
 
 		// Contact-range threshold: a single lava wall one block away is silent…
@@ -335,13 +338,21 @@ public final class CompanionParkourGameTest {
 		}
 		helper.setBlock(new BlockPos(5, 0, 7), Blocks.LAVA);
 		helper.setBlock(new BlockPos(5, 1, 7), Blocks.LAVA);
+		// Contact-only range: a block away never pushes, and even the
+		// ADJACENT block's centre (0.5 from the face) stays silent — the
+		// companion must actually touch the hazard before it is shoved.
 		BlockPos awayFromWall = helper.absolutePos(new BlockPos(3, 1, 7));
-		helper.assertTrue(HazardScanner.hazardRepulsion(helper.getLevel(), awayFromWall).lengthSqr() < 1.0E-8,
-				Component.literal("no push outside the0.65 contact range"));
-		BlockPos touchingWall = helper.absolutePos(new BlockPos(4, 1, 7));
-		Vec3 push = HazardScanner.hazardRepulsion(helper.getLevel(), touchingWall);
+		helper.assertTrue(HazardScanner.hazardRepulsion(helper.getLevel(), awayFromWall,
+				awayFromWall.getX() + 0.5, awayFromWall.getZ() + 0.5).lengthSqr() < 1.0E-8,
+				Component.literal("no push a block away from the wall"));
+		BlockPos adjacentBlock = helper.absolutePos(new BlockPos(4, 1, 7));
+		helper.assertTrue(HazardScanner.hazardRepulsion(helper.getLevel(), adjacentBlock,
+				adjacentBlock.getX() + 0.5, adjacentBlock.getZ() + 0.5).lengthSqr() < 1.0E-8,
+				Component.literal("the adjacent block's centre (0.5 gap) must not push"));
+		Vec3 push = HazardScanner.hazardRepulsion(helper.getLevel(), adjacentBlock,
+				adjacentBlock.getX() + 0.8, adjacentBlock.getZ() + 0.5);
 		helper.assertTrue(push.lengthSqr() > 1.0E-8 && push.x < 0.0,
-				Component.literal("contact range must push away from the lava (-x), got " + push));
+				Component.literal("real contact must push away from the lava (-x), got " + push));
 		helper.succeed();
 	}
 
@@ -562,8 +573,8 @@ public final class CompanionParkourGameTest {
 				Component.literal("combat speeds must stay within the calibrated envelope"));
 		helper.assertTrue(HazardScanner.HAZARD_CLEARANCE == 1.2,
 				Component.literal("hazard clearance must be the hard1.2-block buffer"));
-		helper.assertTrue(HazardScanner.GUARDRAIL_PUSH_DISTANCE == 0.65,
-				Component.literal("active guardrail push must trigger only at0.65 contact range"));
+		helper.assertTrue(HazardScanner.GUARDRAIL_PUSH_DISTANCE == 0.35,
+				Component.literal("active guardrail push must be contact-only at0.35"));
 		helper.assertTrue(CompanionTemptGoal.DETECT_RANGE == 28.0,
 				Component.literal("hand-held food tempt range must be28 blocks"));
 		helper.succeed();
@@ -745,17 +756,18 @@ public final class CompanionParkourGameTest {
 
 		// Inside the corridor the contact push is suppressed entirely —
 		// falling through to it on turns used to fight the centreline nudge.
-		helper.assertTrue(HazardScanner.hazardRepulsion(helper.getLevel(), feet).lengthSqr() < 1.0E-8,
+		helper.assertTrue(HazardScanner.hazardRepulsion(helper.getLevel(), feet,
+				feet.getX() + 0.5, feet.getZ() + 0.5).lengthSqr() < 1.0E-8,
 				Component.literal("no contact push may fire inside a hazard corridor"));
 		helper.succeed();
 	}
 
 	@GameTest(maxTicks = 60)
 	public void diagonalLavaCornerPushesAway(GameTestHelper helper) {
-		// Corner contact: standing diagonally adjacent to a lava block puts
-		// the contact point 0.707 blocks away by hypotenuse — outside the
-		// 0.65 range. The push must use Chebyshev distance so corner clipping
-		// into lava still gets shoved away.
+		// Corner contact: clipping diagonally into a lava block puts the
+		// companion's centre 0.3 blocks inside BOTH of the block's faces —
+		// the Chebyshev distance (0.3) counts as contact while the hypotenuse
+		// (0.42) would not, so the shove must fire in both axes.
 		clearArea(helper, 0, 5, 0, 5);
 		for (int x = 0; x <= 4; x++) {
 			for (int z = 0; z <= 4; z++) {
@@ -766,9 +778,15 @@ public final class CompanionParkourGameTest {
 		helper.setBlock(new BlockPos(5, 1, 5), Blocks.LAVA);
 
 		BlockPos feet = helper.absolutePos(new BlockPos(4, 1, 4));
-		Vec3 push = HazardScanner.hazardRepulsion(helper.getLevel(), feet);
+		Vec3 push = HazardScanner.hazardRepulsion(helper.getLevel(), feet,
+				feet.getX() + 0.7, feet.getZ() + 0.7);
 		helper.assertTrue(push.x < -1.0E-8 && push.z < -1.0E-8,
-				Component.literal("diagonally adjacent lava must push away in both axes, got " + push));
+				Component.literal("corner clipping must push away in both axes, got " + push));
+		// A whole block away (block centre) the push must stay silent — that
+		// far range used to shove companions into corner lava on U-turns.
+		helper.assertTrue(HazardScanner.hazardRepulsion(helper.getLevel(), feet,
+				feet.getX() + 0.5, feet.getZ() + 0.5).lengthSqr() < 1.0E-8,
+				Component.literal("the adjacent block's centre must not push"));
 		helper.succeed();
 	}
 
@@ -816,10 +834,120 @@ public final class CompanionParkourGameTest {
 				Component.literal("final step should be the goal, got "
 						+ steps.get(steps.size() - 1).pos()));
 
-		// Launch speed accounts for the0.91 air drag and must clear3 blocks.
-		helper.assertTrue(CompanionLocomotion.JUMP_FORWARD_SPEED == 0.40,
-				Component.literal("launch speed must be0.40, got "
-						+ CompanionLocomotion.JUMP_FORWARD_SPEED));
+		// Launch speed scales with the gap: three blocks keep the 0.40 that
+		// clears them through the 0.91 air drag, shorter gaps use less so
+		// they stop on their landing instead of overshooting it.
+		helper.assertTrue(CompanionLocomotion.jumpSpeedFor(1) == 0.24
+						&& CompanionLocomotion.jumpSpeedFor(2) == 0.32
+						&& CompanionLocomotion.jumpSpeedFor(3) == 0.40,
+				Component.literal("gap launch speeds must be 0.24/0.32/0.40, got "
+						+ CompanionLocomotion.jumpSpeedFor(1) + "/"
+						+ CompanionLocomotion.jumpSpeedFor(2) + "/"
+						+ CompanionLocomotion.jumpSpeedFor(3)));
+		helper.assertTrue(CompanionLocomotion.JUMP_SPEED_STEP_UP == 0.22,
+				Component.literal("step-up hops must launch at 0.22, got "
+						+ CompanionLocomotion.JUMP_SPEED_STEP_UP));
+		// Straight jumps span (gap+1), diagonal ones sqrt(2) x (gap+1).
+		helper.assertTrue(CompanionLocomotion.estimateGapLength(2.0) == 1
+						&& CompanionLocomotion.estimateGapLength(3.0) == 2
+						&& CompanionLocomotion.estimateGapLength(4.0) == 3
+						&& CompanionLocomotion.estimateGapLength(Math.sqrt(2.0)) == 1
+						&& CompanionLocomotion.estimateGapLength(Math.sqrt(8.0)) == 2,
+				Component.literal("centre-distance estimates must classify straight and diagonal jumps"));
 		helper.succeed();
+	}
+
+	// ------------------------------------------------------------------
+	// F8 review round 2: wall jump-loop guard, player-style auto-sneak
+	// ------------------------------------------------------------------
+
+	@GameTest(maxTicks = 90)
+	public void jumpLoopsBreakAgainstWalls(GameTestHelper helper) {
+		// Two launches from the same block without any Y-progress mean the
+		// companion is bouncing against an obstacle it cannot clear: the
+		// wall-loop guard must arm the long cooldown and drop the route so
+		// vanilla pathing gets a turn instead of looping forever.
+		clearArea(helper, 0, 7, 0, 7);
+		for (int x = 0; x <= 7; x++) {
+			for (int z = 0; z <= 7; z++) {
+				helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+			}
+		}
+		CompanionEntity companion = helper.spawnWithNoFreeWill(ModEntities.COMPANION, new BlockPos(2, 1, 4));
+		BlockPos goal = helper.absolutePos(new BlockPos(6, 1, 4));
+		companion.setParkourRoute(new ParkourRoute(goal,
+				List.of(new ParkourPlanner.Step(helper.absolutePos(new BlockPos(3, 1, 4)), true)), 0));
+		helper.assertTrue(companion.getParkourRoute() != null,
+				Component.literal("the test route must be armed before the loop guard fires"));
+
+		// Vertical heading: both launches leave from the same block at the
+		// same height, so the guard sees two jumps with no Y-progress.
+		Vec3 vertical = new Vec3(0.0, 0.0, 0.0);
+		companion.launchParkourJump(vertical, 1);
+		companion.launchParkourJump(vertical, 1);
+		helper.assertTrue(companion.getParkourRoute() == null,
+				Component.literal("a second stuck jump must invalidate the parkour route"));
+		helper.assertTrue(!companion.canLaunchParkour(),
+				Component.literal("the wall-loop guard must arm immediately"));
+
+		// The normal launch cooldown is 16 ticks; at +20 only the 40-tick
+		// guard variant can still be blocking the companion.
+		helper.runAfterDelay(20, () -> helper.assertTrue(!companion.canLaunchParkour(),
+				Component.literal("the guard cooldown must outlast the normal 16-tick one")));
+		helper.runAfterDelay(60, () -> {
+			helper.assertTrue(companion.canLaunchParkour(),
+					Component.literal("the 40-tick cooldown must expire so the companion moves on"));
+			helper.succeed();
+		});
+	}
+
+	@GameTest(maxTicks = 60)
+	public void autoSneakOnHazardEdgesAndBridges(GameTestHelper helper) {
+		// Player-style auto-sneak: crouch while hugging a hazard edge or
+		// crossing a one-block bridge, stand again once safely away.
+		clearArea(helper, 0, 7, 0, 7);
+		for (int x = 0; x <= 7; x++) {
+			for (int z = 0; z <= 7; z++) {
+				helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+			}
+		}
+		// Narrow bridge: one-block stone strip one block UP at z=6 with air
+		// on both sides — three clear levels beside the path (y1, y0, y-1)
+		// keep the void check inside the cleared region, so isNarrowPath
+		// sees drops beside the path instead of the natural underground.
+		for (int x = 0; x <= 7; x++) {
+			helper.setBlock(new BlockPos(x, 1, 6), Blocks.STONE);
+			helper.setBlock(new BlockPos(x, 0, 5), Blocks.AIR);
+			helper.setBlock(new BlockPos(x, 0, 7), Blocks.AIR);
+		}
+		// Hazard edge: lava one block from the spawn point (inside the
+		// 1.2-block buffer) at the other end of the structure.
+		helper.setBlock(new BlockPos(2, 0, 4), Blocks.LAVA);
+		helper.setBlock(new BlockPos(2, 1, 4), Blocks.LAVA);
+
+		CompanionEntity edgeCompanion = helper.spawnWithNoFreeWill(ModEntities.COMPANION, new BlockPos(1, 1, 4));
+		CompanionEntity bridgeCompanion = helper.spawnWithNoFreeWill(ModEntities.COMPANION, new BlockPos(4, 2, 6));
+		// Face and drift along the strip (+X): the narrow check needs a
+		// heading whose perpendicular sides are the open drops at z=5/z=7.
+		bridgeCompanion.setYRot(-90.0F);
+		bridgeCompanion.setDeltaMovement(0.2, 0.0, 0.0);
+
+		helper.runAfterDelay(5, () -> {
+			helper.assertTrue(edgeCompanion.isShiftKeyDown()
+							&& edgeCompanion.getPose() == Pose.CROUCHING,
+					Component.literal("a hazard edge must trigger the auto-sneak"));
+			helper.assertTrue(bridgeCompanion.isShiftKeyDown()
+							&& bridgeCompanion.getPose() == Pose.CROUCHING,
+					Component.literal("a narrow bridge must trigger the auto-sneak"));
+			// Walk off the hazard edge: the companion must stand up again.
+			BlockPos far = helper.absolutePos(new BlockPos(6, 1, 1));
+			edgeCompanion.teleportTo(far.getX() + 0.5, far.getY(), far.getZ() + 0.5);
+		});
+		helper.runAfterDelay(15, () -> {
+			helper.assertTrue(!edgeCompanion.isShiftKeyDown()
+							&& edgeCompanion.getPose() == Pose.STANDING,
+					Component.literal("off the edge the companion must stand up"));
+			helper.succeed();
+		});
 	}
 }

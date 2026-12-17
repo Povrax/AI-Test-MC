@@ -6,6 +6,7 @@ import com.povrax.aicompanion.entity.CompanionEntity;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Pose;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -30,17 +31,47 @@ import net.minecraft.world.phys.Vec3;
  */
 public final class CompanionLocomotion {
 	/**
-	 * Horizontal launch speed: velocity carried through a parkour launch.
-	 * Set to 0.40 so a jump clears a three-block gap cleanly — with the
-	 * engine's air drag (0.91 per tick) the 0.34 value fell one block short
-	 * and clipped the far face. Also carries +1 step-up hops onto ledges.
+	 * Launch speeds scaled to the gap being cleared. A single 0.40 value
+	 * overshot one-block gaps and floating step-up blocks, so each gap class
+	 * gets its own speed: 1 block 0.24, 2 blocks 0.32, 3 blocks 0.40 (the
+	 * three-block value clears cleanly through the engine's 0.91 per-tick
+	 * air drag), and +1 step-up hops 0.22 with no boost and no brake.
 	 */
-	public static final double JUMP_FORWARD_SPEED = 0.40;
+	public static final double JUMP_SPEED_GAP_1 = 0.24;
+	public static final double JUMP_SPEED_GAP_2 = 0.32;
+	public static final double JUMP_SPEED_GAP_3 = 0.40;
+	public static final double JUMP_SPEED_STEP_UP = 0.22;
 	private static final double JUMP_POWER = 0.46;
 	private static final int AIR_BOOST_TICKS = 14;
 	private static final int JUMP_COOLDOWN_TICKS = 16;
+	/** Long cooldown after the wall-loop guard fires (two stuck jumps). */
+	private static final int STUCK_JUMP_COOLDOWN_TICKS = 40;
 	private static final int HAZARD_SCAN_INTERVAL = 10;
 	private static final double AIR_BOOST_MIN_SPEED = 0.28;
+
+	/** Launch speed for a gap of {@code gapLength} blocks (clamped to 1..3). */
+	public static double jumpSpeedFor(int gapLength) {
+		if (gapLength <= 1) {
+			return JUMP_SPEED_GAP_1;
+		}
+		if (gapLength == 2) {
+			return JUMP_SPEED_GAP_2;
+		}
+		return JUMP_SPEED_GAP_3;
+	}
+
+	/**
+	 * Gap length implied by a jump node's centre distance: straight jumps
+	 * span (gap + 1) blocks, diagonal ones √2 × (gap + 1). The thresholds sit
+	 * between those families with margin for where the companion stands
+	 * inside the takeoff block (never undershoots a three-block gap).
+	 */
+	public static int estimateGapLength(double centreDistance) {
+		if (centreDistance <= 2.5) {
+			return 1;
+		}
+		return centreDistance <= 3.4 ? 2 : 3;
+	}
 
 	/**
 	 * The landing brake belongs to real gap jumps only: braking on a 0-block
@@ -62,6 +93,13 @@ public final class CompanionLocomotion {
 	private boolean leftGroundAfterLaunch = false;
 	/** True only for real gap jumps — step-up hops land without braking. */
 	private boolean brakeOnLanding = true;
+	/** Air-boost floor for the current launch (never above its launch speed). */
+	private double boostFloor = AIR_BOOST_MIN_SPEED;
+	/** Takeoff block and height of the previous launch (wall-loop guard). */
+	private BlockPos lastJumpBlock;
+	private double lastJumpY;
+	/** Consecutive launches from the same block without any Y-progress. */
+	private int stuckJumpCount;
 
 	public void tick(CompanionEntity companion) {
 		try {
@@ -69,6 +107,12 @@ public final class CompanionLocomotion {
 				this.airBoostTicks = 0;
 				this.wasNarrow = false;
 				this.awaitingLanding = false;
+				if (companion.isAlive()) {
+					// Ordered to sit: drop the auto-sneak so the seated pose
+					// is not left pitched forward by a stale crouch state.
+					companion.setShiftKeyDown(false);
+					companion.setPose(Pose.STANDING);
+				}
 				return;
 			}
 
@@ -88,6 +132,8 @@ public final class CompanionLocomotion {
 			double horizontalSpeed = Math.sqrt(motion.x * motion.x + motion.z * motion.z);
 			boolean moving = companion.getNavigation().isInProgress() || horizontalSpeed > 0.06;
 
+			this.updateAutoSneak(companion, motion, horizontalSpeed);
+
 			if (companion.onGround() && this.jumpCooldown == 0 && this.airBoostTicks == 0
 					&& !this.awaitingLanding && moving) {
 				Vec3 heading = pickHeading(companion, motion, horizontalSpeed);
@@ -96,7 +142,12 @@ public final class CompanionLocomotion {
 				HazardScanner.GapResult gap = HazardScanner.scanGap(companion.level(), feet, heading);
 				if (gap.jump()) {
 					if (landingBrakeApplies(gap.gapLength())) {
-						this.launch(companion, heading);
+						// Aim straight at the landing block's centre (x+0.5,
+						// z+0.5): diagonal approaches must not keep their
+						// raw motion heading and miss the landing column.
+						this.launch(companion,
+								headingTowardLanding(companion, gap.landing(), heading),
+								gap.gapLength());
 						tracker.record(tick, "parkour",
 								"gap jump (" + gap.gapLength() + " blocks) -> " + gap.landing().toShortString());
 					} else {
@@ -167,7 +218,7 @@ public final class CompanionLocomotion {
 		}
 		this.airBoostTicks--;
 		Vec3 motion = companion.getDeltaMovement();
-		double speed = Math.max(AIR_BOOST_MIN_SPEED, Math.sqrt(motion.x * motion.x + motion.z * motion.z));
+		double speed = Math.max(this.boostFloor, Math.sqrt(motion.x * motion.x + motion.z * motion.z));
 		companion.setDeltaMovement(this.boostHeading.x * speed, motion.y, this.boostHeading.z * speed);
 		companion.syncMotion();
 	}
@@ -177,9 +228,12 @@ public final class CompanionLocomotion {
 		return !this.awaitingLanding && this.jumpCooldown <= 0 && this.airBoostTicks <= 0;
 	}
 
-	/** Launches a momentum gap-jump along {@code heading}; arms the landing brake. */
-	public void launch(CompanionEntity companion, Vec3 heading) {
-		this.doLaunch(companion, heading, true);
+	/**
+	 * Launches a momentum gap-jump along {@code heading} with the speed
+	 * scaled to {@code gapLength}; arms the landing brake.
+	 */
+	public void launch(CompanionEntity companion, Vec3 heading, int gapLength) {
+		this.doLaunch(companion, heading, jumpSpeedFor(gapLength), true);
 	}
 
 	/**
@@ -188,19 +242,50 @@ public final class CompanionLocomotion {
 	 * heading straight at the ledge, which cancels lateral strafe velocity.
 	 */
 	public void launchStepUp(CompanionEntity companion, Vec3 heading) {
-		this.doLaunch(companion, heading, false);
+		this.doLaunch(companion, heading, JUMP_SPEED_STEP_UP, false);
 	}
 
-	private void doLaunch(CompanionEntity companion, Vec3 heading, boolean gapJump) {
-		companion.setDeltaMovement(heading.x * JUMP_FORWARD_SPEED, JUMP_POWER, heading.z * JUMP_FORWARD_SPEED);
+	private void doLaunch(CompanionEntity companion, Vec3 heading, double launchSpeed, boolean gapJump) {
+		companion.setDeltaMovement(heading.x * launchSpeed, JUMP_POWER, heading.z * launchSpeed);
 		companion.syncMotion();
 		this.boostHeading = new Vec3(heading.x, 0.0, heading.z);
+		// The boost never floors above this launch's own speed: a 0.24
+		// one-block jump must not be inflated back to the old 0.28 minimum.
+		this.boostFloor = Math.min(AIR_BOOST_MIN_SPEED, launchSpeed);
 		this.airBoostTicks = gapJump ? AIR_BOOST_TICKS : 0;
 		this.jumpCooldown = JUMP_COOLDOWN_TICKS;
 		this.awaitingLanding = true;
 		this.brakeOnLanding = gapJump;
 		this.leftGroundAfterLaunch = false;
 		this.landingWaitTicks = 0;
+		this.noteJumpAttempt(companion);
+	}
+
+	/**
+	 * Wall-loop guard: a second launch from the same block without any
+	 * Y-progress means the companion is bouncing against an obstacle it
+	 * cannot clear. Arm the long cooldown, drop the active route (and the
+	 * planner retry window) so vanilla pathing gets a turn instead of the
+	 * companion looping the same doomed jump forever.
+	 */
+	private void noteJumpAttempt(CompanionEntity companion) {
+		BlockPos block = companion.blockPosition();
+		double y = companion.getY();
+		if (block.equals(this.lastJumpBlock) && y <= this.lastJumpY + 0.5) {
+			this.stuckJumpCount++;
+		} else {
+			this.stuckJumpCount = 1;
+		}
+		this.lastJumpBlock = block;
+		this.lastJumpY = y;
+		if (this.stuckJumpCount >= 2) {
+			this.stuckJumpCount = 0;
+			this.jumpCooldown = STUCK_JUMP_COOLDOWN_TICKS;
+			companion.setParkourRoute(null);
+			companion.setParkourRetryUntil(companion.tickCount + STUCK_JUMP_COOLDOWN_TICKS);
+			companion.getDebugTracker().record(companion.tickCount, "parkour",
+					"jump loop broken at " + block.toShortString() + " (no Y progress)");
+		}
 	}
 
 	/**
@@ -234,7 +319,8 @@ public final class CompanionLocomotion {
 			}
 			return;
 		}
-		Vec3 push = HazardScanner.hazardRepulsion(companion.level(), feet);
+		Vec3 push = HazardScanner.hazardRepulsion(companion.level(), feet,
+				companion.getX(), companion.getZ());
 		if (push.lengthSqr() < 1.0E-8) {
 			return;
 		}
@@ -285,9 +371,30 @@ public final class CompanionLocomotion {
 		double centerZ = floor.getZ() + 0.5;
 		double nudgeX = clamp(centerX - companion.getX(), -0.08, 0.08);
 		double nudgeZ = clamp(centerZ - companion.getZ(), -0.08, 0.08);
-		// Bridge mode: hard cap horizontal speed at 0.3× and hug the centre line.
-		companion.setDeltaMovement(motion.x * 0.3 + nudgeX, motion.y, motion.z * 0.3 + nudgeZ);
+		// Bridge mode: damp horizontal speed to 0.65× (a gentle hold, not a
+		// crawl) and hug the centre line.
+		companion.setDeltaMovement(motion.x * 0.65 + nudgeX, motion.y, motion.z * 0.65 + nudgeZ);
 		companion.syncMotion();
+	}
+
+	/**
+	 * Player-style auto-sneak: crouch while traversing a narrow bridge or
+	 * standing on a hazard edge (inside the hard buffer), stand otherwise.
+	 * The pose and the shift key both sync to the client, which drives the
+	 * render-state {@code crouching} flag and the vanilla sneaking limb pose.
+	 * Mid-hop the current state is kept; the next grounded tick recomputes.
+	 */
+	private void updateAutoSneak(CompanionEntity companion, Vec3 motion, double horizontalSpeed) {
+		if (!companion.onGround()) {
+			return;
+		}
+		BlockPos feet = companion.blockPosition();
+		Vec3 heading = pickHeading(companion, motion, horizontalSpeed);
+		boolean narrow = HazardScanner.isNarrowPath(companion.level(), feet, heading);
+		boolean hazardEdge = HazardScanner.isWithinHazardBuffer(companion.level(), feet);
+		boolean sneak = narrow || hazardEdge;
+		companion.setShiftKeyDown(sneak);
+		companion.setPose(sneak ? Pose.CROUCHING : Pose.STANDING);
 	}
 
 	/**

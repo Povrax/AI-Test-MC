@@ -148,6 +148,24 @@ public class CompanionFollowGoal extends Goal {
 			tracker.setPhase(this.sprinting ? "follow/sprint" : "follow/walk",
 					owner.getX(), owner.getY(), owner.getZ());
 
+			// Parkour responsiveness: vanilla navigation went idle while the
+			// owner is still beyond stopDistance (the path ended short) — try
+			// the planner now instead of waiting for the next failed moveTo.
+			// execute() is cheap during its retry window and records only on
+			// genuine plan attempts, so per-tick checks stay bounded.
+			if (this.navigation.isDone() && distance > this.stopDistance) {
+				boolean canPlan = this.companion.tickCount >= this.companion.getParkourRetryUntil();
+				ParkourDriver.Result idleResult = ParkourDriver.execute(this.companion,
+						owner.blockPosition(), speed, tracker);
+				if (this.companion.getParkourRoute() != null) {
+					return;
+				}
+				if (idleResult == ParkourDriver.Result.FAILED && canPlan) {
+					tracker.record(this.companion.tickCount, "path",
+							"no path to owner at " + owner.blockPosition().toShortString());
+				}
+			}
+
 			boolean moved = this.navigation.moveTo(owner, speed);
 			// Cliff case: the owner sits more than three blocks below and vanilla
 			// navigation stopped at the edge — search step-down ledges (<= 3 per

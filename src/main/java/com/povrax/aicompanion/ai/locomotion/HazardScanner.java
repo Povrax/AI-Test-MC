@@ -43,12 +43,13 @@ public final class HazardScanner {
 	/** Horizontal buffer (blocks) kept around lava, fire, cactus and magma for all pathing. */
 	public static final double HAZARD_CLEARANCE = 1.2;
 	/**
-	 * Active guardrail push threshold: only inside this range (contact /
-	 * clipping distance) does the locomotion layer shove the companion away
-	 * from a hazard. Wider than this the push is off so bordered corridors
-	 * do not lock the companion between cancelling impulses.
+	 * Active guardrail push threshold: the companion's centre must be within
+	 * this many blocks of a hazard's face — i.e. actual block contact (the
+	 * humanoid half-width is ~0.3) — before the locomotion layer shoves it
+	 * away. Walking a block away from lava never pushes, so U-turn corners
+	 * in one-block mazes cannot be shoved diagonally into the corner lava.
 	 */
-	public static final double GUARDRAIL_PUSH_DISTANCE = 0.65;
+	public static final double GUARDRAIL_PUSH_DISTANCE = 0.35;
 	/** Lateral nudge applied when centre-aligning inside a hazard corridor. */
 	public static final double CORRIDOR_CENTERING_NUDGE = 0.08;
 	/**
@@ -152,48 +153,68 @@ public final class HazardScanner {
 	 * Outward push (horizontal, magnitude ≤ 0.25) that shoves the companion back
 	 * out of the contact range ({@link #GUARDRAIL_PUSH_DISTANCE}) of a hazard —
 	 * the universal guardrail that keeps ANY goal (stroll, combat, scripted)
-	 * from clipping into lava or cactus. Returns {@link Vec3#ZERO} when the
-	 * position is outside the contact range or the pushes cancel out (as they
-	 * do in the middle of a corridor).
+	 * from clipping into lava or cactus. Distances are measured from the
+	 * companion's ACTUAL position ({@code px}, {@code pz}) to the hazard's
+	 * face, so the push fires only on real block contact — never from a block
+	 * away, which is what used to shove companions diagonally into the corner
+	 * lava on U-turns. Returns {@link Vec3#ZERO} inside a corridor (the
+	 * centreline nudge owns those) or when nothing is in contact range.
 	 */
-	public static Vec3 hazardRepulsion(Level level, BlockPos pos) {
-		if (isHazardCorridor(level, pos)) {
+	public static Vec3 hazardRepulsion(Level level, BlockPos feet, double px, double pz) {
+		if (isHazardCorridor(level, feet)) {
 			// Inside a 1-block safe corridor the guardrail centre-aligns
 			// instead of pushing: a contact push here would fight the
 			// centreline nudge on every turn and steer the companion into
 			// the corner lava.
 			return Vec3.ZERO;
 		}
-		double px = pos.getX() + 0.5;
-		double pz = pos.getZ() + 0.5;
 		double pushX = 0.0;
 		double pushZ = 0.0;
 		for (int dx = -2; dx <= 2; dx++) {
 			for (int dz = -2; dz <= 2; dz++) {
 				for (int dy = -1; dy <= 1; dy++) {
-					BlockPos hazardPos = pos.offset(dx, dy, dz);
+					BlockPos hazardPos = feet.offset(dx, dy, dz);
 					if (!isBufferedHazardBlock(level.getBlockState(hazardPos))) {
 						continue;
 					}
-					double closestX = Math.max(hazardPos.getX(), Math.min(px, hazardPos.getX() + 1.0));
-					double closestZ = Math.max(hazardPos.getZ(), Math.min(pz, hazardPos.getZ() + 1.0));
-					double distX = px - closestX;
-					double distZ = pz - closestZ;
-					// Chebyshev distance so a DIAGONALLY adjacent hazard block
-					// (corner clipping: 0.707 by hypotenuse) still counts as
-					// contact — corners of lava corridors must push too.
-					double distance = Math.max(Math.abs(distX), Math.abs(distZ));
-					if (distance >= GUARDRAIL_PUSH_DISTANCE) {
+					// Signed gap from the actual position to the hazard's XZ
+					// footprint (0 while the position overlaps the block).
+					double gapX = px < hazardPos.getX() ? px - hazardPos.getX()
+							: (px > hazardPos.getX() + 1.0 ? px - (hazardPos.getX() + 1.0) : 0.0);
+					double gapZ = pz < hazardPos.getZ() ? pz - hazardPos.getZ()
+							: (pz > hazardPos.getZ() + 1.0 ? pz - (hazardPos.getZ() + 1.0) : 0.0);
+					boolean overlapping = gapX == 0.0 && gapZ == 0.0;
+					// Chebyshev contact distance: a diagonally clipped corner
+					// counts exactly like an orthogonal touch.
+					double distance = Math.max(Math.abs(gapX), Math.abs(gapZ));
+					if (!overlapping && distance >= GUARDRAIL_PUSH_DISTANCE) {
 						continue;
 					}
-					if (distance < 1.0E-4) {
-						// Standing inside the hazard block: push along +X.
-						pushX += 1.0;
-						continue;
+					double dirX;
+					double dirZ;
+					double strength;
+					if (overlapping) {
+						// Inside the hazard block: shove out through the nearest
+						// face (away from its centre); dead-centre falls back
+						// to the historical +X nudge.
+						dirX = px - (hazardPos.getX() + 0.5);
+						dirZ = pz - (hazardPos.getZ() + 0.5);
+						double length = Math.sqrt(dirX * dirX + dirZ * dirZ);
+						if (length < 1.0E-4) {
+							dirX = 1.0;
+							dirZ = 0.0;
+						} else {
+							dirX /= length;
+							dirZ /= length;
+						}
+						strength = 1.0;
+					} else {
+						dirX = gapX / Math.max(distance, 1.0E-4);
+						dirZ = gapZ / Math.max(distance, 1.0E-4);
+						strength = (GUARDRAIL_PUSH_DISTANCE - distance) / GUARDRAIL_PUSH_DISTANCE;
 					}
-					double strength = (GUARDRAIL_PUSH_DISTANCE - distance) / GUARDRAIL_PUSH_DISTANCE;
-					pushX += distX / distance * strength;
-					pushZ += distZ / distance * strength;
+					pushX += dirX * strength;
+					pushZ += dirZ * strength;
 				}
 			}
 		}

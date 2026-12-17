@@ -11,4 +11,10 @@ public class CompanionRenderState extends HumanoidRenderState {
 	public boolean isEmoting;
 	/** True while the companion is ordered to sit (drives the seated model pose). */
 	public boolean seated;
+	/**
+	 * Player-style auto-sneak state (narrow bridge / hazard edge) — mirrors
+	 * Entity#isShiftKeyDown directly; the pose-driven isCrouching flag the
+	 * base extraction fills stays independent.
+	 */
+	public boolean crouching;
 }

@@ -37,6 +37,7 @@ public class CompanionRenderer extends HumanoidMobRenderer<CompanionEntity, Comp
 		state.emoteOrdinal = entity.getEmote().ordinal();
 		state.isEmoting = entity.isEmoting();
 		state.seated = entity.isSeated();
+		state.crouching = entity.isShiftKeyDown();
 	}
 
 	@Override

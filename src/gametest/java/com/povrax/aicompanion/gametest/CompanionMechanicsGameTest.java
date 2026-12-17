@@ -194,9 +194,15 @@ public final class CompanionMechanicsGameTest {
 		BlockPos beside = helper.absolutePos(new BlockPos(5, 1, 4));
 		helper.assertTrue(HazardScanner.isWithinHazardBuffer(helper.getLevel(), beside),
 				Component.literal("standing one block from powder snow must be inside the buffer"));
-		Vec3 push = HazardScanner.hazardRepulsion(helper.getLevel(), beside);
+		// Contact-only push: the adjacent block's centre stays silent, only
+		// real contact (centre within 0.35 of the face) shoves away.
+		helper.assertTrue(HazardScanner.hazardRepulsion(helper.getLevel(), beside,
+				beside.getX() + 0.5, beside.getZ() + 0.5).lengthSqr() < 1.0E-8,
+				Component.literal("the adjacent block's centre must not push"));
+		Vec3 push = HazardScanner.hazardRepulsion(helper.getLevel(), beside,
+				beside.getX() + 0.8, beside.getZ() + 0.5);
 		helper.assertTrue(push.x < -1.0E-8,
-				Component.literal("the guardrail must push away from powder snow, got " + push));
+				Component.literal("contact must push away from powder snow, got " + push));
 		helper.succeed();
 	}
 }
