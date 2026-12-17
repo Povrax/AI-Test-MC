@@ -20,10 +20,9 @@ import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.world.SimpleContainer;
-import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.ai.attributes.Attributes;
-import net.minecraft.world.entity.effect.MobEffectInstance;
-import net.minecraft.world.entity.effect.MobEffects;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
@@ -763,10 +762,8 @@ public class CompanionCombatGoal extends Goal {
 	/** Throws a copy of the splash potion straight down at the feet (pitch 90). */
 	private void throwHealingSplash(ItemStack stack) {
 		Level level = this.companion.level();
-		ThrownSplashPotion potion = new ThrownSplashPotion(EntityTypes.SPLASH_POTION, level,
-				this.companion.getX(), this.companion.getEyeY(), this.companion.getZ(),
+		ThrownSplashPotion potion = new ThrownSplashPotion(level, this.companion,
 				stack.copyWithCount(1));
-		potion.setOwner(this.companion);
 		// Pitch straight down (spec: pitch = 90.0F) so it pops at the feet.
 		potion.shootFromRotation(this.companion, 90.0F, this.companion.getYRot(), 0.0F, 0.6F, 1.0F);
 		level.addFreshEntity(potion);
