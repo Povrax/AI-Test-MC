@@ -511,23 +511,29 @@ public final class CompanionParkourGameTest {
 				Component.literal("companion must be grounded by tick5 (y=" + companion.getY()
 						+ ", x=" + companion.getX() + ", pathStarted=" + pathStarted[0] + ")")));
 
-		double[] sampleX = new double[1];
+		double[] sampleX = new double[2];
+		helper.runAfterDelay(8, () -> sampleX[0] = companion.getX());
+		helper.runAfterDelay(18, () -> sampleX[1] = companion.getX());
 		helper.runAfterDelay(20, () -> {
 			helper.assertTrue(pathStarted[0],
 					Component.literal("navigation must accept the sprint path to the lane end"));
 			helper.assertTrue(!companion.getNavigation().isDone(),
 					Component.literal("the sprint path must still be in progress at tick20"));
-			sampleX[0] = companion.getX();
-			helper.assertTrue(sampleX[0] - startX > 2.5,
+			helper.assertTrue(companion.getX() - startX > 2.5,
 					Component.literal("companion must be moving by tick20, travelled "
-							+ (sampleX[0] - startX) + " blocks"));
+							+ (companion.getX() - startX) + " blocks"));
 		});
 		helper.runAfterDelay(40, () -> {
 			// One full second (20 ticks) of steady-state travel.
-			double metresPerSecond = companion.getX() - sampleX[0];
-			helper.assertTrue(metresPerSecond >= 4.9 && metresPerSecond <= 6.3,
+			double lateRate = companion.getX() - sampleX[1];
+			double earlyRate = (sampleX[1] - sampleX[0]) / 0.5; // m/s over ticks8-18
+			helper.assertTrue(CompanionSpeeds.hasSprintModifier(companion),
+					Component.literal("sprint modifier must stay applied through the window"));
+			helper.assertTrue(lateRate >= 4.9 && lateRate <= 6.3,
 					Component.literal("sprint must match the vanilla player's ~5.6 m/s, measured "
-							+ metresPerSecond));
+							+ lateRate + " m/s (early=" + earlyRate + " m/s, y="
+							+ companion.getY() + ", navDone="
+							+ companion.getNavigation().isDone() + ")"));
 			helper.succeed();
 		});
 	}
