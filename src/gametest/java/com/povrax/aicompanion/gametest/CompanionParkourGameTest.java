@@ -498,9 +498,14 @@ public final class CompanionParkourGameTest {
 				Component.literal("sprinting must apply the1.25x attribute multiplier"));
 		boolean[] pathStarted = new boolean[1];
 		// moveTo only works once the companion is on the ground — createPath
-		// rejects calls while canUpdatePath() is false (right after spawn).
-		helper.runAfterDelay(1, () -> pathStarted[0] =
+		// rejects calls while canUpdatePath() (onGround) is false. Test ticks
+		// and world entity ticks interleave, so wait a few ticks for the
+		// first physics step to land the companion on the floor.
+		helper.runAfterDelay(3, () -> pathStarted[0] =
 				companion.getNavigation().moveTo(12.5, 1.0, 4.5, CompanionSpeeds.SPRINT_NAV));
+		helper.runAfterDelay(5, () -> helper.assertTrue(companion.onGround(),
+				Component.literal("companion must be grounded by tick5 (y=" + companion.getY()
+						+ ", x=" + companion.getX() + ", pathStarted=" + pathStarted[0] + ")")));
 
 		double[] sampleX = new double[1];
 		helper.runAfterDelay(20, () -> {
