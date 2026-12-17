@@ -64,7 +64,7 @@ public final class CompanionPhase3BGameTest {
 		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
 		Zombie baby = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(6, 1, 4));
 		baby.setBaby(true);
-		baby.setNoAI(true);
+		baby.setNoAi(true);
 		companion.setTarget(baby);
 		helper.runAfterDelay(70, () -> {
 			String tail = companion.getDebugTracker().tailText(70);
@@ -232,7 +232,7 @@ public final class CompanionPhase3BGameTest {
 		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
 		companion.getInventory().setItem(CompanionEntity.SLOT_OFFHAND, new ItemStack(Items.SHIELD));
 		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(6, 1, 4));
-		zombie.setNoAI(true);
+		zombie.setNoAi(true);
 		companion.setTarget(zombie);
 
 		// Poll tick by tick: the shield rises while the melee hostile sits
@@ -272,7 +272,7 @@ public final class CompanionPhase3BGameTest {
 		companion.setHealth(10.0F); // 10 / 24 = 42% — below the 50% threshold
 		companion.getInventory().setItem(0, new ItemStack(Items.GOLDEN_APPLE));
 		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(7, 1, 4));
-		zombie.setNoAI(true);
+		zombie.setNoAi(true);
 		companion.setTarget(zombie);
 
 		double startDistance = companion.distanceTo(zombie);
