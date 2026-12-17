@@ -30,11 +30,13 @@ import net.minecraft.world.entity.AnimationState;
 import net.minecraft.world.entity.EntityDimensions;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.SpawnGroupData;
 import net.minecraft.world.entity.TamableAnimal;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.level.pathfinder.PathType;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.entity.ai.goal.WrappedGoal;
 import net.minecraft.world.entity.ai.goal.target.HurtByTargetGoal;
@@ -48,12 +50,14 @@ import net.minecraft.world.entity.ai.goal.target.NearestAttackableTargetGoal;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.ServerLevelAccessor;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -92,6 +96,16 @@ public class CompanionEntity extends TamableAnimal {
 
 	public CompanionEntity(EntityType<? extends CompanionEntity> type, Level level) {
 		super(type, level);
+		// Native PathType maluses (spec item 1): vanilla PathNavigation then
+		// routes through 1-block corridors, checkerboards and U-turns
+		// Villager-style instead of stalling like a zero-malus mob.
+		// Spec names (older mapping) -> current enum: DANGER_FIRE ->
+		// FIRE_IN_NEIGHBOR, DAMAGE_FIRE -> FIRE, DAMAGE_OTHER -> DAMAGING.
+		setPathfindingMalus(PathType.LAVA, -1.0F);
+		setPathfindingMalus(PathType.FIRE_IN_NEIGHBOR, 8.0F);
+		setPathfindingMalus(PathType.FIRE, 16.0F);
+		setPathfindingMalus(PathType.DAMAGING, -1.0F);
+		setPathfindingMalus(PathType.POWDER_SNOW, -1.0F);
 	}
 
 	/** Active parkour route driven by the follow/fetch goals, or null. */
@@ -99,8 +113,28 @@ public class CompanionEntity extends TamableAnimal {
 		return this.parkourRoute;
 	}
 
+	/** Sets or clears the active parkour route. */
 	public void setParkourRoute(ParkourRoute route) {
 		this.parkourRoute = route;
+	}
+
+	/**
+	 * True while a threat must freeze parkour launches (spec item 7): a
+	 * living combat target, or a moving arrow inside 8 blocks — jumping
+	 * while engaged would kite the companion into the fight.
+	 */
+	public boolean isParkourThreatened() {
+		LivingEntity target = this.getTarget();
+		if (target != null && target.isAlive()) {
+			return true;
+		}
+		AABB box = this.getBoundingBox().inflate(8.0);
+		for (AbstractArrow arrow : this.level().getEntitiesOfClass(AbstractArrow.class, box)) {
+			if (arrow.isAlive() && arrow.getDeltaMovement().lengthSqr() > 1.0E-4) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	public int getParkourRetryUntil() {
@@ -122,6 +156,15 @@ public class CompanionEntity extends TamableAnimal {
 	 */
 	public void launchParkourJump(Vec3 heading, int gapLength) {
 		this.locomotion.launch(this, heading, gapLength);
+	}
+
+	/**
+	 * Ascending variant (spec item 3): a jump that rises onto a platform
+	 * launches with the stronger vertical impulse and the raised horizontal
+	 * floor.
+	 */
+	public void launchParkourJump(Vec3 heading, int gapLength, boolean ascending) {
+		this.locomotion.launch(this, heading, gapLength, ascending);
 	}
 
 	/**
@@ -176,10 +219,12 @@ public class CompanionEntity extends TamableAnimal {
 	protected void registerGoals() {
 		this.goalSelector.addGoal(0, new FloatGoal(this));
 		this.goalSelector.addGoal(1, new SitWhenOrderedToGoal(this));
-		this.goalSelector.addGoal(2, new CookieFetchGoal(this));
-		this.goalSelector.addGoal(2, new CompanionTemptGoal(this));
-		this.goalSelector.addGoal(3, new CompanionFollowGoal(this, 3.5F, 2.0F));
-		this.goalSelector.addGoal(4, new CompanionCombatGoal(this));
+		// Combat owns priority 2 (spec item 5): when a target exists the
+		// fight pre-empts fetch/tempt (3) and follow (4).
+		this.goalSelector.addGoal(2, new CompanionCombatGoal(this));
+		this.goalSelector.addGoal(3, new CookieFetchGoal(this));
+		this.goalSelector.addGoal(3, new CompanionTemptGoal(this));
+		this.goalSelector.addGoal(4, new CompanionFollowGoal(this, 3.5F, 2.0F));
 		this.goalSelector.addGoal(6, new WaterAvoidingRandomStrollGoal(this, 1.0));
 		this.goalSelector.addGoal(7, new LookAtPlayerGoal(this, Player.class, 8.0F));
 		this.goalSelector.addGoal(8, new RandomLookAroundGoal(this));
@@ -254,7 +299,22 @@ public class CompanionEntity extends TamableAnimal {
 
 	/** True when the companion should render in its seated pose. */
 	public boolean isSeated() {
-		return this.isOrderedToSit() || this.getPose() == Pose.SITTING;
+		// Strict (spec item 2): only the sit ORDER counts. A lingering
+		// Pose.SITTING from an interrupted emote must never read as seated.
+		return this.isOrderedToSit();
+	}
+
+	/**
+	 * Standing up always cancels a running SIT_DOWN emote (spec item 2):
+	 * the emote would otherwise keep driving the seated pose after the
+	 * order cleared.
+	 */
+	@Override
+	public void setOrderedToSit(boolean orderedToSit) {
+		super.setOrderedToSit(orderedToSit);
+		if (!this.isOrderedToSit() && this.getEmote() == CompanionEmote.SIT_DOWN) {
+			this.stopEmote();
+		}
 	}
 
 	/** Makes the entity's pose and hitbox match its current emote / sitting order. */
@@ -338,6 +398,10 @@ public class CompanionEntity extends TamableAnimal {
 					if (remaining - 1 == 0) {
 						this.stopEmote();
 					}
+				}
+				if (!this.isOrderedToSit() && this.getEmote() == CompanionEmote.SIT_DOWN) {
+					// Safety net (spec item 2): SIT_DOWN never outlives the order.
+					this.stopEmote();
 				}
 				this.applyEmotePose();
 				this.locomotion.tick(this);

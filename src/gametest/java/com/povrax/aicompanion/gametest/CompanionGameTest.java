@@ -77,4 +77,33 @@ public final class CompanionGameTest {
 			helper.succeed();
 		});
 	}
+
+	@GameTest(maxTicks = 60)
+	public void standingUpStopsSitEmote(GameTestHelper helper) {
+		// Strict sit lifecycle (locomotion spec item 2): standing up must
+		// cancel a running SIT_DOWN emote immediately, and isSeated() must
+		// report only the sit ORDER (a lingering SITTING pose never counts).
+		CompanionEntity companion = helper.spawnWithNoFreeWill(ModEntities.COMPANION, SPAWN_POS);
+		companion.setOrderedToSit(true);
+		companion.playEmote(CompanionEmote.SIT_DOWN);
+		helper.assertTrue(companion.getEmote() == CompanionEmote.SIT_DOWN,
+				Component.literal("precondition: SIT_DOWN must be running"));
+		helper.assertTrue(companion.isSeated(),
+				Component.literal("precondition: the ordered companion must report seated"));
+
+		companion.setOrderedToSit(false);
+		helper.assertTrue(companion.getEmote() == CompanionEmote.NONE,
+				Component.literal("standing up must stop SIT_DOWN immediately"));
+		helper.assertTrue(!companion.isEmoting(),
+				Component.literal("no emote may survive the stand-up order"));
+		helper.assertTrue(!companion.isSeated(),
+				Component.literal("isSeated must follow the sit order strictly"));
+		helper.runAfterDelay(2, () -> {
+			helper.assertTrue(companion.getEmote() == CompanionEmote.NONE,
+					Component.literal("SIT_DOWN must not restart on the next tick"));
+			helper.assertTrue(companion.getPose() != Pose.SITTING,
+					Component.literal("the pose must revert to standing, got " + companion.getPose()));
+			helper.succeed();
+		});
+	}
 }

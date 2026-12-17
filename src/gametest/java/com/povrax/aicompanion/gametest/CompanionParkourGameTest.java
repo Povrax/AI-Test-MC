@@ -1070,4 +1070,44 @@ public final class CompanionParkourGameTest {
 			helper.succeed();
 		});
 	}
+
+	@GameTest(maxTicks = 60)
+	public void twoStageAscendingPlatformJump(GameTestHelper helper) {
+		// Locomotion spec items 3+4: a +1 step-up hop onto a stepping block,
+		// then a jump across a 1-block gap with +1 rise onto a 2-block
+		// platform. The ground under the gap is a depression relative to the
+		// stepping block, so the elevation-scoped floorless check must not
+		// veto the second jump.
+		clearArea(helper, 0, 7, 0, 7);
+		for (int x = 0; x <= 7; x++) {
+			for (int z = 0; z <= 7; z++) {
+				helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+			}
+		}
+		helper.setBlock(new BlockPos(3, 1, 4), Blocks.STONE); // stepping block
+		helper.setBlock(new BlockPos(5, 2, 4), Blocks.STONE); // platform
+		helper.setBlock(new BlockPos(6, 2, 4), Blocks.STONE);
+
+		BlockPos start = helper.absolutePos(new BlockPos(1, 1, 4));
+		BlockPos goal = helper.absolutePos(new BlockPos(5, 3, 4));
+		List<ParkourPlanner.Step> steps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
+		helper.assertTrue(steps != null && !steps.isEmpty(),
+				Component.literal("the two-stage ascending course must be planned, got "
+						+ (steps == null ? "null" : steps.toString())));
+		ParkourPlanner.Step last = steps.get(steps.size() - 1);
+		helper.assertTrue(last.pos().equals(goal) && last.jump(),
+				Component.literal("the final step must jump onto the platform, got " + last));
+		int jumps = 0;
+		for (ParkourPlanner.Step step : steps) {
+			if (step.jump()) {
+				jumps++;
+			}
+		}
+		helper.assertTrue(jumps >= 2,
+				Component.literal("the route needs the step-up hop plus the gap jump, got " + steps));
+		helper.assertTrue(CompanionLocomotion.ASCENDING_JUMP_POWER == 0.52
+				&& CompanionLocomotion.MIN_ASCENDING_SPEED == 0.32,
+				Component.literal("ascending launches must use 0.52 vertical / 0.32 horizontal"));
+		helper.succeed();
+	}
 }

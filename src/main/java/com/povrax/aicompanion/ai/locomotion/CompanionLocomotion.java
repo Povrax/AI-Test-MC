@@ -41,6 +41,13 @@ public final class CompanionLocomotion {
 	public static final double JUMP_SPEED_GAP_3 = 0.40;
 	public static final double JUMP_SPEED_STEP_UP = 0.22;
 	private static final double JUMP_POWER = 0.46;
+	/**
+	 * Ascending gap jumps (rise >= 1 onto a platform) need more vertical
+	 * impulse than a flat gap (spec item 3): 0.52 clears the +1 landing
+	 * where 0.46 does not, with a 0.32 horizontal floor.
+	 */
+	public static final double ASCENDING_JUMP_POWER = 0.52;
+	public static final double MIN_ASCENDING_SPEED = 0.32;
 	private static final int AIR_BOOST_TICKS = 14;
 	private static final int JUMP_COOLDOWN_TICKS = 16;
 	/** Long cooldown after the wall-loop guard fires (two stuck jumps). */
@@ -124,7 +131,6 @@ public final class CompanionLocomotion {
 				this.jumpCooldown--;
 			}
 
-			this.applyHazardGuardrail(companion, tracker, tick);
 			this.assistWater(companion, tracker, tick);
 
 			Vec3 motion = companion.getDeltaMovement();
@@ -134,7 +140,7 @@ public final class CompanionLocomotion {
 			this.updateAutoSneak(companion, motion, horizontalSpeed);
 
 			if (companion.onGround() && this.jumpCooldown == 0 && this.airBoostTicks == 0
-					&& !this.awaitingLanding && moving) {
+					&& !this.awaitingLanding && moving && !companion.isParkourThreatened()) {
 				Vec3 heading = pickHeading(companion, motion, horizontalSpeed);
 				BlockPos feet = companion.blockPosition();
 
@@ -232,7 +238,21 @@ public final class CompanionLocomotion {
 	 * scaled to {@code gapLength}; arms the landing brake.
 	 */
 	public void launch(CompanionEntity companion, Vec3 heading, int gapLength) {
-		this.doLaunch(companion, heading, jumpSpeedFor(gapLength), true);
+		this.launch(companion, heading, gapLength, false);
+	}
+
+	/**
+	 * Ascending gap jump (spec item 3): a jump that rises onto a platform
+	 * launches with ASCENDING_JUMP_POWER vertically and at least
+	 * MIN_ASCENDING_SPEED of horizontal impulse.
+	 */
+	public void launch(CompanionEntity companion, Vec3 heading, int gapLength, boolean ascending) {
+		double speed = jumpSpeedFor(gapLength);
+		if (ascending) {
+			speed = Math.max(speed, MIN_ASCENDING_SPEED);
+		}
+		this.doLaunch(companion, heading, speed, true,
+				ascending ? ASCENDING_JUMP_POWER : JUMP_POWER);
 	}
 
 	/**
@@ -241,11 +261,11 @@ public final class CompanionLocomotion {
 	 * heading straight at the ledge, which cancels lateral strafe velocity.
 	 */
 	public void launchStepUp(CompanionEntity companion, Vec3 heading) {
-		this.doLaunch(companion, heading, JUMP_SPEED_STEP_UP, false);
+		this.doLaunch(companion, heading, JUMP_SPEED_STEP_UP, false, JUMP_POWER);
 	}
 
-	private void doLaunch(CompanionEntity companion, Vec3 heading, double launchSpeed, boolean gapJump) {
-		companion.setDeltaMovement(heading.x * launchSpeed, JUMP_POWER, heading.z * launchSpeed);
+	private void doLaunch(CompanionEntity companion, Vec3 heading, double launchSpeed, boolean gapJump, double verticalPower) {
+		companion.setDeltaMovement(heading.x * launchSpeed, verticalPower, heading.z * launchSpeed);
 		companion.syncMotion();
 		this.boostHeading = new Vec3(heading.x, 0.0, heading.z);
 		// The boost never floors above this launch's own speed: a 0.24
@@ -285,48 +305,6 @@ public final class CompanionLocomotion {
 			companion.getDebugTracker().record(companion.tickCount, "parkour",
 					"jump loop broken at " + block.toShortString() + " (no Y progress)");
 		}
-	}
-
-	/**
-	 * Universal hazard guardrail with corridor awareness:
-	 *
-	 * <ul>
-	 *   <li>Inside a one-block-wide corridor between hazards the companion is
-	 *       centre-aligned to the exact block centre ({@code x+0.5, z+0.5}).
-	 *       The nudge is projected perpendicular to the velocity vector (pure
-	 *       centreline correction — never thrust along travel), and the
-	 *       contact push is suppressed entirely: falling through to it on a
-	 *       90° turn or diagonal entry is what drove the companion into the
-	 *       corner lava;</li>
-	 *   <li>everywhere else a push fires only inside the contact range
-	 *       ({@link HazardScanner#GUARDRAIL_PUSH_DISTANCE}, Chebyshev so
-	 *       diagonally adjacent corner blocks count as contact), so merely
-	 *       walking near a hazard never fights the movement goals.</li>
-	 * </ul>
-	 */
-	private void applyHazardGuardrail(CompanionEntity companion, CompanionDebugTracker tracker, int tick) {
-		BlockPos feet = companion.blockPosition();
-		if (HazardScanner.isHazardCorridor(companion.level(), feet)) {
-			Vec3 motion = companion.getDeltaMovement();
-			Vec3 nudge = HazardScanner.corridorCenterNudge(companion.level(),
-					companion.getX(), companion.getZ(), feet);
-			nudge = HazardScanner.perpToVelocity(nudge, motion.x, motion.z);
-			if (nudge.lengthSqr() > 1.0E-8) {
-				companion.setDeltaMovement(motion.x + nudge.x, motion.y, motion.z + nudge.z);
-				companion.syncMotion();
-				tracker.record(tick, "path", "corridor centre align");
-			}
-			return;
-		}
-		Vec3 push = HazardScanner.hazardRepulsion(companion.level(), feet,
-				companion.getX(), companion.getZ());
-		if (push.lengthSqr() < 1.0E-8) {
-			return;
-		}
-		Vec3 motion = companion.getDeltaMovement();
-		companion.setDeltaMovement(motion.x + push.x, motion.y, motion.z + push.z);
-		companion.syncMotion();
-		tracker.record(tick, "parkour", "hazard guardrail push");
 	}
 
 	/**
@@ -370,9 +348,13 @@ public final class CompanionLocomotion {
 		double centerZ = floor.getZ() + 0.5;
 		double nudgeX = clamp(centerX - companion.getX(), -0.08, 0.08);
 		double nudgeZ = clamp(centerZ - companion.getZ(), -0.08, 0.08);
-		// Bridge mode: damp horizontal speed to 0.65× (a gentle hold, not a
-		// crawl) and hug the centre line.
-		companion.setDeltaMovement(motion.x * 0.65 + nudgeX, motion.y, motion.z * 0.65 + nudgeZ);
+		// Bridge mode: damp horizontal speed to 0.65x (a gentle hold, not a
+		// crawl) and hug the centre line. Hazard corridors bypass the
+		// damping (spec item 1): the centre-line nudge still applies, but
+		// 1-block corridor routing must never be slowed by bridge mode.
+		double damp = HazardScanner.isHazardCorridor(companion.level(), companion.blockPosition())
+				? 1.0 : 0.65;
+		companion.setDeltaMovement(motion.x * damp + nudgeX, motion.y, motion.z * damp + nudgeZ);
 		companion.syncMotion();
 	}
 

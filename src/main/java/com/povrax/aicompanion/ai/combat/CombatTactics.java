@@ -1,5 +1,7 @@
 package com.povrax.aicompanion.ai.combat;
 
+import java.util.List;
+
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -26,6 +28,8 @@ public final class CombatTactics {
 	public static final double ARROW_INCOMING_DOT = 0.85;
 	/** Sideways impulse applied when dodging. */
 	public static final double DODGE_SPEED = 0.55;
+	/** Range in which hostiles count as a crowd for centroid kiting (spec item 9). */
+	public static final double CROWD_RADIUS = 4.5;
 
 	/** Tactical mode for the current tick. */
 	public enum Mode {
@@ -102,5 +106,30 @@ public final class CombatTactics {
 		double cos = Math.cos(radians);
 		double sin = Math.sin(radians);
 		return new Vec3(vector.x * cos - vector.z * sin, 0.0, vector.x * sin + vector.z * cos);
+	}
+
+	/**
+	 * XZ centroid of every threat within {@link #CROWD_RADIUS} of
+	 * {@code selfPos} (combat spec item 9). Returns {@link Vec3#ZERO} when
+	 * no threat is close enough. Retreat vectors aim away from the crowd
+	 * centroid instead of the single target when2+ hostiles qualify.
+	 */
+	public static Vec3 crowdCentroid(Vec3 selfPos, List<Vec3> threatPositions) {
+		double sumX = 0.0;
+		double sumZ = 0.0;
+		int count = 0;
+		for (Vec3 position : threatPositions) {
+			double dx = position.x - selfPos.x;
+			double dz = position.z - selfPos.z;
+			if (dx * dx + dz * dz <= CROWD_RADIUS * CROWD_RADIUS) {
+				sumX += position.x;
+				sumZ += position.z;
+				count++;
+			}
+		}
+		if (count == 0) {
+			return Vec3.ZERO;
+		}
+		return new Vec3(sumX / count, selfPos.y, sumZ / count);
 	}
 }

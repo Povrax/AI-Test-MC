@@ -223,6 +223,12 @@ public final class ParkourPlanner {
 				}
 				double cost = 3.0 + (span - 1) * 0.4 + Math.abs(gain) * 0.5;
 				result.add(new Edge(landing, cost, true));
+				if (span == 1) {
+					// Two-stage ascending chain (spec item 3): a +1 step-up
+					// landing may continue with a second jump across a gap
+					// onto a platform one block higher.
+					chainAscendingJump(level, result, landing, floorY, goal, radius);
+				}
 			}
 		}
 		return result;
@@ -244,7 +250,12 @@ public final class ParkourPlanner {
 				if ((sx == 0 && sz == 0) || (sx == offsetX && sz == offsetZ)) {
 					continue;
 				}
-				if (findSafeFloor(level, from.offset(sx, 0, sz), from.getY()) != null) {
+				Integer floor = findSafeFloor(level, from.offset(sx, 0, sz), from.getY());
+				if (floor != null && floor >= from.getY() - 1) {
+					// Elevation-scoped (spec item 4): only a floor at or above
+					// from.getY() - 1 is a real ledge blocking the horizontal/
+					// diagonal jump. Deeper floors are depressions and never
+					// block gap jumps.
 					return false;
 				}
 			}
@@ -300,6 +311,52 @@ public final class ParkourPlanner {
 
 	private static int chebyshev(BlockPos a, BlockPos b) {
 		return Math.max(Math.abs(a.getX() - b.getX()), Math.abs(a.getZ() - b.getZ()));
+	}
+
+	/**
+	 * Second stage of a two-stage ascending course (spec item 3): from a
+	 * +1 step-up landing, scan for a jump across a gap (span >= 2) onto a
+	 * platform exactly one block above the stepping block and add it as an
+	 * edge. Applies the same bounds, headroom, floorless-rectangle and
+	 * hazard-buffer rules as the primary jump edges.
+	 */
+	private static void chainAscendingJump(Level level, List<Edge> result, BlockPos landing, int floorY,
+			BlockPos goal, int radius) {
+		double fromTop = HazardScanner.floorTopAt(level, new BlockPos(landing.getX(), floorY, landing.getZ()));
+		for (int dx = -MAX_JUMP_OFFSET; dx <= MAX_JUMP_OFFSET; dx++) {
+			for (int dz = -MAX_JUMP_OFFSET; dz <= MAX_JUMP_OFFSET; dz++) {
+				int span = Math.max(Math.abs(dx), Math.abs(dz));
+				if (span < 2) {
+					continue;
+				}
+				BlockPos column = landing.offset(dx, 0, dz);
+				Integer floor2 = findSafeFloor(level, column, landing.getY());
+				if (floor2 == null || floor2 != floorY + 1) {
+					// Spec item 3: landing.getY() - startFeet.getY() >= 1 with
+					// the +1 rise cap means the platform floor sits exactly one
+					// block above the stepping block.
+					continue;
+				}
+				BlockPos land2 = new BlockPos(column.getX(), floor2 + 1, column.getZ());
+				double landingTop2 = HazardScanner.floorTopAt(level,
+						new BlockPos(column.getX(), floor2, column.getZ()));
+				double gain2 = landingTop2 - fromTop;
+				if (gain2 > HazardScanner.MAX_LANDING_RISE + 1.0E-6) {
+					continue;
+				}
+				if (!inBounds(land2, goal, radius) || !isWalkableNode(level, land2)) {
+					continue;
+				}
+				if (rectangleIsFloorless(level, landing, dx, dz)) {
+					continue;
+				}
+				if (HazardScanner.isWithinHazardBuffer(level, land2)) {
+					continue;
+				}
+				double cost = 3.0 + (span - 1) * 0.4 + Math.abs(gain2) * 0.5;
+				result.add(new Edge(land2, cost, true));
+			}
+		}
 	}
 
 	private static double heuristic(BlockPos a, BlockPos b) {

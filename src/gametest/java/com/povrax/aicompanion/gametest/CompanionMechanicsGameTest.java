@@ -1,5 +1,8 @@
 package com.povrax.aicompanion.gametest;
 
+import java.util.List;
+
+import com.povrax.aicompanion.ai.combat.CompanionCombatGoal;
 import com.povrax.aicompanion.ai.combat.CombatTactics;
 import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
 import com.povrax.aicompanion.ai.locomotion.HazardScanner;
@@ -9,6 +12,8 @@ import com.povrax.aicompanion.registry.ModEntities;
 import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
@@ -203,6 +208,105 @@ public final class CompanionMechanicsGameTest {
 				beside.getX() + 0.8, beside.getZ() + 0.5);
 		helper.assertTrue(push.x < -1.0E-8,
 				Component.literal("contact must push away from powder snow, got " + push));
+		helper.succeed();
+	}
+
+	@GameTest(maxTicks = 60)
+	public void creeperSwellTriggersTacticalFlee(GameTestHelper helper) {
+		// Creeper swell kiting (combat spec item 6): a creep inside the
+		// 3.2-block too-close ring forces Mode.FLEE even when cold; the
+		// combat goal records the retreat in the tracker.
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, new BlockPos(1, 1, 4));
+		Creeper creeper = helper.spawn(EntityTypes.CREEPER, new BlockPos(2, 1, 4));
+		creeper.setNoAi(true); // hold the ring distance deterministic
+		companion.setTarget(creeper);
+		helper.assertTrue(CompanionCombatGoal.CREEPER_SCAN_RANGE == 7.0
+				&& CompanionCombatGoal.CREEPER_TOO_CLOSE == 3.2
+				&& CompanionCombatGoal.CREEPER_FLEE_DISTANCE == 7.5,
+				Component.literal("creeper kiting ranges must match the spec"));
+		helper.runAfterDelay(30, () -> {
+			helper.assertTrue(companion.getTarget() == creeper,
+					Component.literal("the companion must stay engaged with the creep"));
+			helper.assertTrue(companion.getDebugTracker().tailText(60).contains("creeper"),
+					Component.literal("swell kiting must record a creeper retreat, got:\n"
+							+ companion.getDebugTracker().tailText(60)));
+			helper.succeed();
+		});
+	}
+
+	@GameTest(maxTicks = 60)
+	public void dodgeLandingValidatesHazards(GameTestHelper helper) {
+		// Multi-arrow dodge landing validation (combat spec item 8): the
+		// candidate 1.5 blocks along the dodge needs solid safe floor,
+		// passable feet + headroom, no buffered hazard, no 3+ drop.
+		for (int x = 0; x <= 4; x++) {
+			for (int z = 2; z <= 6; z++) {
+				helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+			}
+		}
+		BlockPos fromBlock = helper.absolutePos(new BlockPos(1, 1, 4));
+		Vec3 from = new Vec3(fromBlock.getX() + 0.5, fromBlock.getY(), fromBlock.getZ() + 0.5);
+		// +z lands two blocks ahead on open stone: safe.
+		helper.assertTrue(CompanionCombatGoal.isSafeDodgeLanding(helper.getLevel(), from, new Vec3(0.0, 0.0, 1.0)),
+				Component.literal("open stone must be a safe dodge landing"));
+		// +x lands on a lava floor: rejected.
+		helper.setBlock(helper.absolutePos(new BlockPos(3, 0, 4)), Blocks.LAVA);
+		helper.setBlock(helper.absolutePos(new BlockPos(3, 1, 4)), Blocks.LAVA);
+		helper.assertFalse(CompanionCombatGoal.isSafeDodgeLanding(helper.getLevel(), from, new Vec3(1.0, 0.0, 0.0)),
+				Component.literal("a lava landing must be rejected"));
+		// -z lands on powder snow at the feet block: rejected.
+		helper.setBlock(helper.absolutePos(new BlockPos(1, 1, 3)), Blocks.POWDER_SNOW);
+		helper.assertFalse(CompanionCombatGoal.isSafeDodgeLanding(helper.getLevel(), from, new Vec3(0.0, 0.0, -1.0)),
+				Component.literal("a powder-snow landing must be rejected"));
+		// -x lands where the floor was cleared: rejected (no safe floor).
+		helper.setBlock(helper.absolutePos(new BlockPos(0, 0, 4)), Blocks.AIR);
+		helper.assertFalse(CompanionCombatGoal.isSafeDodgeLanding(helper.getLevel(), from, new Vec3(-1.0, 0.0, 0.0)),
+				Component.literal("a floorless landing must be rejected"));
+		helper.assertTrue(CompanionCombatGoal.DODGE_COOLDOWN_TICKS == 3,
+				Component.literal("the matrix dodge must re-evaluate every 3 ticks"));
+		helper.succeed();
+	}
+
+	@GameTest(maxTicks = 60)
+	public void crowdCentroidAveragesNearbyThreats(GameTestHelper helper) {
+		// Crowd centroid kiting (combat spec item 9): the centroid averages
+		// only hostiles within 4.5 blocks on the XZ plane.
+		Vec3 self = new Vec3(0.0, 64.0, 0.0);
+		Vec3 nearA = new Vec3(2.0, 64.0, 0.0);
+		Vec3 nearB = new Vec3(4.0, 64.0, 0.0);
+		Vec3 far = new Vec3(50.0, 64.0, 0.0);
+		Vec3 centroid = CombatTactics.crowdCentroid(self, List.of(nearA, nearB, far));
+		helper.assertTrue(centroid.x == 3.0 && centroid.z == 0.0,
+				Component.literal("the centroid must average only threats within 4.5, got " + centroid));
+		helper.assertTrue(CombatTactics.crowdCentroid(self, List.of(far)).equals(Vec3.ZERO),
+				Component.literal("no nearby threat must yield ZERO"));
+		helper.assertTrue(CombatTactics.CROWD_RADIUS == 4.5,
+				Component.literal("crowd radius must stay 4.5"));
+		helper.succeed();
+	}
+
+	@GameTest(maxTicks = 60)
+	public void confinedTunnelDetectsBothWalls(GameTestHelper helper) {
+		// Confined cave tunnel (combat spec item 10): solid walls within
+		// 1.5 blocks on BOTH perpendicular sides of the retreat axis.
+		for (int x = 0; x <= 7; x++) {
+			for (int z = 0; z <= 7; z++) {
+				helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+			}
+		}
+		for (int x = 0; x <= 7; x++) {
+			for (int y = 1; y <= 3; y++) {
+				helper.setBlock(new BlockPos(x, y, 3), Blocks.STONE);
+				helper.setBlock(new BlockPos(x, y, 5), Blocks.STONE);
+			}
+		}
+		BlockPos tunnel = helper.absolutePos(new BlockPos(3, 1, 4));
+		Vec3 alongAxis = new Vec3(-1.0, 0.0, 0.0);
+		helper.assertTrue(HazardScanner.isConfinedTunnel(helper.getLevel(), tunnel, alongAxis),
+				Component.literal("the walled corridor must read as a confined tunnel"));
+		BlockPos open = helper.absolutePos(new BlockPos(3, 1, 1));
+		helper.assertTrue(!HazardScanner.isConfinedTunnel(helper.getLevel(), open, alongAxis),
+				Component.literal("open ground must not read as confined"));
 		helper.succeed();
 	}
 }

@@ -366,6 +366,42 @@ public final class HazardScanner {
 		return new Vec3(bestDx, 0.0, bestDz);
 	}
 
+	/**
+	 * True when {@code feet} stands in a confined cave tunnel along
+	 * {@code retreatDir} (combat spec item 10): solid, impassable walls
+	 * within 1.5 blocks on BOTH perpendicular sides. Ring/flee movement in
+	 * such a tunnel must retreat straight back along the axis — angled
+	 * candidates slam into the walls.
+	 */
+	public static boolean isConfinedTunnel(Level level, BlockPos feet, Vec3 retreatDir) {
+		double dx = retreatDir.x;
+		double dz = retreatDir.z;
+		double length = Math.sqrt(dx * dx + dz * dz);
+		if (length < 1.0E-4) {
+			return false;
+		}
+		dx /= length;
+		dz /= length;
+		// Perpendicular unit vector on the XZ plane.
+		double px = -dz;
+		double pz = dx;
+		boolean sideA = false;
+		boolean sideB = false;
+		for (double distance = 0.5; distance <= 1.5 + 1.0E-9; distance += 0.5) {
+			BlockPos a = BlockPos.containing(feet.getX() + 0.5 + px * distance,
+					feet.getY() + 0.5, feet.getZ() + 0.5 + pz * distance);
+			BlockPos b = BlockPos.containing(feet.getX() + 0.5 - px * distance,
+					feet.getY() + 0.5, feet.getZ() + 0.5 - pz * distance);
+			if (!isPassable(level, a)) {
+				sideA = true;
+			}
+			if (!isPassable(level, b)) {
+				sideB = true;
+			}
+		}
+		return sideA && sideB;
+	}
+
 	/** Up to twelve "block @ x,y,z" strings describing hazards around the companion. */
 	public static List<String> describeSurroundings(Level level, BlockPos center) {
 		List<String> found = new ArrayList<>();

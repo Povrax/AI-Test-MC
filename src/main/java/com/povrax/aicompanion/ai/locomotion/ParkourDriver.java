@@ -143,8 +143,14 @@ public final class ParkourDriver {
 				} else {
 					// Scale the launch to the gap the planner edge spans:
 					// 0.24 for one block, 0.32 for two, 0.40 for three.
-					companion.launchParkourJump(heading, CompanionLocomotion.estimateGapLength(horizontal));
-					tracker.record(tick, "parkour", "gap jump -> " + node.toShortString());
+					// A jump that RISES onto a platform is the ascending
+					// variant (spec item 3): 0.52 vertical impulse with a
+					// 0.32 horizontal floor.
+					boolean ascending = node.getY() - self.y > 0.5;
+					companion.launchParkourJump(heading,
+							CompanionLocomotion.estimateGapLength(horizontal), ascending);
+					tracker.record(tick, "parkour",
+							(ascending ? "ascending jump -> " : "gap jump -> ") + node.toShortString());
 				}
 			}
 			return Result.IN_PROGRESS;
