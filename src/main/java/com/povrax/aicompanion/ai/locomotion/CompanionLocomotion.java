@@ -30,17 +30,26 @@ import net.minecraft.world.phys.Vec3;
  */
 public final class CompanionLocomotion {
 	/**
-	 * Horizontal launch speed. Calibrated so a full arc (0.46 impulse, air
-	 * boost, landing brake) covers a three-block gap and lands on the target
-	 * block centre instead of falling short; also carries the +1 step-up hops
-	 * onto adjacent ledges.
+	 * Horizontal launch speed: velocity carried through a parkour launch.
+	 * Set to 0.40 so a jump clears a three-block gap cleanly — with the
+	 * engine's air drag (0.91 per tick) the 0.34 value fell one block short
+	 * and clipped the far face. Also carries +1 step-up hops onto ledges.
 	 */
-	private static final double JUMP_FORWARD_SPEED = 0.34;
+	public static final double JUMP_FORWARD_SPEED = 0.40;
 	private static final double JUMP_POWER = 0.46;
 	private static final int AIR_BOOST_TICKS = 14;
 	private static final int JUMP_COOLDOWN_TICKS = 16;
 	private static final int HAZARD_SCAN_INTERVAL = 10;
 	private static final double AIR_BOOST_MIN_SPEED = 0.28;
+
+	/**
+	 * The landing brake belongs to real gap jumps only: braking on a 0-block
+	 * step-up hop dumps momentum into a crawl and drags the companion
+	 * backward off ledges. Only gaps of at least one block brake.
+	 */
+	public static boolean landingBrakeApplies(int gapLength) {
+		return gapLength >= 1;
+	}
 
 	private int airBoostTicks = 0;
 	private int jumpCooldown = 0;
@@ -51,6 +60,8 @@ public final class CompanionLocomotion {
 	private boolean wasNarrow = false;
 	private boolean awaitingLanding = false;
 	private boolean leftGroundAfterLaunch = false;
+	/** True only for real gap jumps — step-up hops land without braking. */
+	private boolean brakeOnLanding = true;
 
 	public void tick(CompanionEntity companion) {
 		try {
@@ -84,9 +95,16 @@ public final class CompanionLocomotion {
 
 				HazardScanner.GapResult gap = HazardScanner.scanGap(companion.level(), feet, heading);
 				if (gap.jump()) {
-					this.launch(companion, heading);
-					tracker.record(tick, "parkour",
-							"gap jump (" + gap.gapLength() + " blocks) -> " + gap.landing().toShortString());
+					if (landingBrakeApplies(gap.gapLength())) {
+						this.launch(companion, heading);
+						tracker.record(tick, "parkour",
+								"gap jump (" + gap.gapLength() + " blocks) -> " + gap.landing().toShortString());
+					} else {
+						// +1 step-up: aim straight at the ledge centre (kills
+						// lateral strafe velocity) — no boost, no landing brake.
+						this.launchStepUp(companion, headingTowardLanding(companion, gap.landing(), heading));
+						tracker.record(tick, "parkour", "step-up hop -> " + gap.landing().toShortString());
+					}
 				} else if (HazardScanner.isNarrowPath(companion.level(), feet, heading)) {
 					this.balanceOnNarrowPath(companion, motion, tracker, tick);
 				} else if (this.wasNarrow) {
@@ -107,20 +125,25 @@ public final class CompanionLocomotion {
 
 	/**
 	 * Keeps the parkour momentum alive while airborne and applies the landing
-	 * brake: on the first grounded tick after a launch, horizontal velocity is
-	 * damped to 0.2× so the companion does not overshoot the landing block.
+	 * brake on real gap jumps: on the first grounded tick after a gap launch,
+	 * horizontal velocity is damped to 0.2× so the companion does not
+	 * overshoot the landing block. +1 step-up hops are exempt (see
+	 * {@link #landingBrakeApplies(int)}) — they must keep their momentum.
 	 */
 	private void maintainAirBoost(CompanionEntity companion) {
 		if (this.awaitingLanding) {
 			if (companion.onGround()) {
 				if (this.leftGroundAfterLaunch) {
-					Vec3 motion = companion.getDeltaMovement();
-					companion.setDeltaMovement(motion.x * 0.2, motion.y, motion.z * 0.2);
-					companion.syncMotion();
+					if (this.brakeOnLanding) {
+						Vec3 motion = companion.getDeltaMovement();
+						companion.setDeltaMovement(motion.x * 0.2, motion.y, motion.z * 0.2);
+						companion.syncMotion();
+						companion.getDebugTracker().record(companion.tickCount, "parkour", "landing brake (0.2x)");
+					}
 					this.awaitingLanding = false;
 					this.landingWaitTicks = 0;
 					this.airBoostTicks = 0;
-					companion.getDebugTracker().record(companion.tickCount, "parkour", "landing brake (0.2x)");
+					this.brakeOnLanding = true;
 					return;
 				}
 				// Launch has not left the ground yet: keep waiting, but give up
@@ -154,14 +177,28 @@ public final class CompanionLocomotion {
 		return !this.awaitingLanding && this.jumpCooldown <= 0 && this.airBoostTicks <= 0;
 	}
 
-	/** Launches a momentum hop along {@code heading}; arms the landing brake. */
+	/** Launches a momentum gap-jump along {@code heading}; arms the landing brake. */
 	public void launch(CompanionEntity companion, Vec3 heading) {
+		this.doLaunch(companion, heading, true);
+	}
+
+	/**
+	 * Launches a +1 step-up hop along {@code heading}: no air boost and no
+	 * landing brake, so momentum survives onto the ledge. The caller aims the
+	 * heading straight at the ledge, which cancels lateral strafe velocity.
+	 */
+	public void launchStepUp(CompanionEntity companion, Vec3 heading) {
+		this.doLaunch(companion, heading, false);
+	}
+
+	private void doLaunch(CompanionEntity companion, Vec3 heading, boolean gapJump) {
 		companion.setDeltaMovement(heading.x * JUMP_FORWARD_SPEED, JUMP_POWER, heading.z * JUMP_FORWARD_SPEED);
 		companion.syncMotion();
 		this.boostHeading = new Vec3(heading.x, 0.0, heading.z);
-		this.airBoostTicks = AIR_BOOST_TICKS;
+		this.airBoostTicks = gapJump ? AIR_BOOST_TICKS : 0;
 		this.jumpCooldown = JUMP_COOLDOWN_TICKS;
 		this.awaitingLanding = true;
+		this.brakeOnLanding = gapJump;
 		this.leftGroundAfterLaunch = false;
 		this.landingWaitTicks = 0;
 	}
@@ -171,23 +208,30 @@ public final class CompanionLocomotion {
 	 *
 	 * <ul>
 	 *   <li>Inside a one-block-wide corridor between hazards the companion is
-	 *       centre-aligned to the exact block centre ({@code x+0.5, z+0.5})
-	 *       and left to move forward normally — opposing pushes would cancel
-	 *       and stall it;</li>
+	 *       centre-aligned to the exact block centre ({@code x+0.5, z+0.5}).
+	 *       The nudge is projected perpendicular to the velocity vector (pure
+	 *       centreline correction — never thrust along travel), and the
+	 *       contact push is suppressed entirely: falling through to it on a
+	 *       90° turn or diagonal entry is what drove the companion into the
+	 *       corner lava;</li>
 	 *   <li>everywhere else a push fires only inside the contact range
-	 *       ({@link HazardScanner#GUARDRAIL_PUSH_DISTANCE}), so merely walking
-	 *       near a hazard never fights the movement goals.</li>
+	 *       ({@link HazardScanner#GUARDRAIL_PUSH_DISTANCE}, Chebyshev so
+	 *       diagonally adjacent corner blocks count as contact), so merely
+	 *       walking near a hazard never fights the movement goals.</li>
 	 * </ul>
 	 */
 	private void applyHazardGuardrail(CompanionEntity companion, CompanionDebugTracker tracker, int tick) {
 		BlockPos feet = companion.blockPosition();
-		Vec3 nudge = HazardScanner.corridorCenterNudge(companion.level(),
-				companion.getX(), companion.getZ(), feet);
-		if (nudge.lengthSqr() > 1.0E-8) {
+		if (HazardScanner.isHazardCorridor(companion.level(), feet)) {
 			Vec3 motion = companion.getDeltaMovement();
-			companion.setDeltaMovement(motion.x + nudge.x, motion.y, motion.z + nudge.z);
-			companion.syncMotion();
-			tracker.record(tick, "path", "corridor centre align");
+			Vec3 nudge = HazardScanner.corridorCenterNudge(companion.level(),
+					companion.getX(), companion.getZ(), feet);
+			nudge = HazardScanner.perpToVelocity(nudge, motion.x, motion.z);
+			if (nudge.lengthSqr() > 1.0E-8) {
+				companion.setDeltaMovement(motion.x + nudge.x, motion.y, motion.z + nudge.z);
+				companion.syncMotion();
+				tracker.record(tick, "path", "corridor centre align");
+			}
 			return;
 		}
 		Vec3 push = HazardScanner.hazardRepulsion(companion.level(), feet);
@@ -244,6 +288,23 @@ public final class CompanionLocomotion {
 		// Bridge mode: hard cap horizontal speed at 0.3× and hug the centre line.
 		companion.setDeltaMovement(motion.x * 0.3 + nudgeX, motion.y, motion.z * 0.3 + nudgeZ);
 		companion.syncMotion();
+	}
+
+	/**
+	 * Horizontal unit vector pointing at the centre of the hop's landing
+	 * column. Used for step-up hops so the launch straightens onto the ledge
+	 * and carries no lateral (strafe) velocity component.
+	 */
+	private static Vec3 headingTowardLanding(CompanionEntity companion, BlockPos landing, Vec3 fallback) {
+		double dx = landing.getX() + 0.5 - companion.getX();
+		double dz = landing.getZ() + 0.5 - companion.getZ();
+		double length = Math.sqrt(dx * dx + dz * dz);
+		if (length < 1.0E-4) {
+			double fallbackLength = Math.sqrt(fallback.x * fallback.x + fallback.z * fallback.z);
+			return fallbackLength < 1.0E-4 ? new Vec3(0.0, 0.0, 0.0)
+					: new Vec3(fallback.x / fallbackLength, 0.0, fallback.z / fallbackLength);
+		}
+		return new Vec3(dx / length, 0.0, dz / length);
 	}
 
 	/** Heading for scans: current movement, falling back to the look direction. */

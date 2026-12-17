@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.tags.FluidTags;
 import net.minecraft.world.level.Level;
@@ -50,6 +51,12 @@ public final class HazardScanner {
 	public static final double GUARDRAIL_PUSH_DISTANCE = 0.65;
 	/** Lateral nudge applied when centre-aligning inside a hazard corridor. */
 	public static final double CORRIDOR_CENTERING_NUDGE = 0.08;
+	/**
+	 * Vanilla step height: rises at or below this are walked (or auto-stepped)
+	 * by vanilla movement and must NEVER trigger a parkour hop — this is what
+	 * keeps slab seams, dirt paths and gentle terrain slopes hop-free.
+	 */
+	public static final double STEP_HEIGHT = 0.6;
 
 	private static final double[][] ESCAPE_DIRS = {
 			{1.0, 0.0},
@@ -100,11 +107,13 @@ public final class HazardScanner {
 
 	/**
 	 * True when the block belongs to the hard-buffered hazard set: lava, fire,
-	 * cactus or magma. These keep {@link #HAZARD_CLEARANCE} blocks of horizontal
+	 * cactus, magma and powder snow (the companion must never wade into it and
+	 * sink). These keep {@link #HAZARD_CLEARANCE} blocks of horizontal
 	 * clearance from all pathing, jump trajectories and movement impulses.
 	 */
 	public static boolean isBufferedHazardBlock(BlockState state) {
 		return state.is(Blocks.LAVA)
+				|| state.is(Blocks.POWDER_SNOW)
 				|| state.is(Blocks.FIRE)
 				|| state.is(Blocks.SOUL_FIRE)
 				|| state.is(Blocks.CACTUS)
@@ -148,6 +157,13 @@ public final class HazardScanner {
 	 * do in the middle of a corridor).
 	 */
 	public static Vec3 hazardRepulsion(Level level, BlockPos pos) {
+		if (isHazardCorridor(level, pos)) {
+			// Inside a 1-block safe corridor the guardrail centre-aligns
+			// instead of pushing: a contact push here would fight the
+			// centreline nudge on every turn and steer the companion into
+			// the corner lava.
+			return Vec3.ZERO;
+		}
 		double px = pos.getX() + 0.5;
 		double pz = pos.getZ() + 0.5;
 		double pushX = 0.0;
@@ -163,7 +179,10 @@ public final class HazardScanner {
 					double closestZ = Math.max(hazardPos.getZ(), Math.min(pz, hazardPos.getZ() + 1.0));
 					double distX = px - closestX;
 					double distZ = pz - closestZ;
-					double distance = Math.hypot(distX, distZ);
+					// Chebyshev distance so a DIAGONALLY adjacent hazard block
+					// (corner clipping: 0.707 by hypotenuse) still counts as
+					// contact — corners of lava corridors must push too.
+					double distance = Math.max(Math.abs(distX), Math.abs(distZ));
 					if (distance >= GUARDRAIL_PUSH_DISTANCE) {
 						continue;
 					}
@@ -219,6 +238,24 @@ public final class HazardScanner {
 		double nudgeX = clamp(feet.getX() + 0.5 - entityX, -CORRIDOR_CENTERING_NUDGE, CORRIDOR_CENTERING_NUDGE);
 		double nudgeZ = clamp(feet.getZ() + 0.5 - entityZ, -CORRIDOR_CENTERING_NUDGE, CORRIDOR_CENTERING_NUDGE);
 		return new Vec3(nudgeX, 0.0, nudgeZ);
+	}
+
+	/**
+	 * Keeps only the component of {@code nudge} perpendicular to the velocity
+	 * vector: centreline alignment must never add (or remove) thrust along the
+	 * direction of travel — on corridor turns a forward component is exactly
+	 * what steers the companion into the corner. Nearly stationary callers
+	 * (speed below 0.05) keep the full nudge so alignment can start motion.
+	 */
+	public static Vec3 perpToVelocity(Vec3 nudge, double velocityX, double velocityZ) {
+		double speed = Math.sqrt(velocityX * velocityX + velocityZ * velocityZ);
+		if (speed < 0.05) {
+			return nudge;
+		}
+		double unitX = velocityX / speed;
+		double unitZ = velocityZ / speed;
+		double parallel = nudge.x * unitX + nudge.z * unitZ;
+		return new Vec3(nudge.x - parallel * unitX, 0.0, nudge.z - parallel * unitZ);
 	}
 
 	private static double clamp(double value, double min, double max) {
@@ -334,6 +371,14 @@ public final class HazardScanner {
 	public record GapResult(boolean jump, BlockPos landing, int gapLength) {
 		public static final GapResult NONE = new GapResult(false, BlockPos.ZERO, 0);
 
+		/**
+		 * A +1 step-up hop carries no gap columns: it must be logged and
+		 * physics-treated as a hop (no landing brake), never as a "gap jump".
+		 */
+		public boolean isStepUp() {
+			return this.jump && this.gapLength == 0;
+		}
+
 		@Override
 		public String toString() {
 			return "GapResult[jump=" + this.jump + ", landing=" + this.landing + ", gap=" + this.gapLength + "]";
@@ -358,8 +403,12 @@ public final class HazardScanner {
 		hx /= horizontal;
 		hz /= horizontal;
 
-		int currentFloorY = feet.getY() - 1;
-		if (!hasFloor(level, new BlockPos(feet.getX(), currentFloorY, feet.getZ()))) {
+		// Actual walking surface under the companion. Comparing block Ys is
+		// wrong for floors whose top is below a full block (dirt paths 0.9375,
+		// slabs 0.5, snow layers): the feet block itself is solid there, and a
+		// naive Y comparison misreads every flat seam as a +1 step-up.
+		Double currentTop = floorTop(level, feet, feet.getY());
+		if (currentTop == null) {
 			return GapResult.NONE;
 		}
 
@@ -394,26 +443,32 @@ public final class HazardScanner {
 				gap++;
 				continue;
 			}
+			double landingTop = floorTopAt(level, new BlockPos(probe.getX(), floorY, probe.getZ()));
 			if (gap == 0) {
-				if (i == 1 && floorY - currentFloorY == MAX_LANDING_RISE) {
-					// Step-up: an adjacent ledge exactly one block higher — hop
-					// onto it (0.46 impulse clears the face) instead of walking
-					// around the obstacle.
-					BlockPos landing = new BlockPos(probe.getX(), floorY, probe.getZ());
-					boolean clearance = isPassable(level, landing.above())
-							&& isPassable(level, landing.above().above())
-							&& !isWithinHazardBuffer(level, probe);
-					if (clearance) {
-						return new GapResult(true, landing, 0);
+				if (i == 1) {
+					double rise = landingTop - currentTop;
+					// Hop ONLY when the rise exceeds the vanilla step height:
+					// flat ground, slab seams (+0.5), dirt paths (+0.0625)
+					// and gentle slopes are walked, never hopped.
+					if (rise > STEP_HEIGHT + 1.0E-6 && rise <= MAX_LANDING_RISE + 1.0E-6) {
+						// Step-up: an adjacent ledge exactly one block higher —
+						// hop onto it instead of walking around the obstacle.
+						BlockPos landing = new BlockPos(probe.getX(), floorY, probe.getZ());
+						boolean clearance = isPassable(level, landing.above())
+								&& isPassable(level, landing.above().above())
+								&& !isWithinHazardBuffer(level, probe);
+						if (clearance) {
+							return new GapResult(true, landing, 0);
+						}
 					}
 				}
 				// Clear, walkable ground straight ahead: nothing to jump.
 				return GapResult.NONE;
 			}
-			int heightDiff = floorY - currentFloorY;
+			double heightDiff = landingTop - currentTop;
 			boolean suitable = gap <= MAX_GAP
-					&& heightDiff >= -MAX_LANDING_DROP
-					&& heightDiff <= MAX_LANDING_RISE;
+					&& heightDiff >= -MAX_LANDING_DROP - 1.0E-6
+					&& heightDiff <= MAX_LANDING_RISE + 1.0E-6;
 			if (suitable) {
 				BlockPos landing = new BlockPos(probe.getX(), floorY, probe.getZ());
 				boolean clearance = isPassable(level, landing.above())
@@ -426,6 +481,33 @@ public final class HazardScanner {
 			return GapResult.NONE;
 		}
 		return GapResult.NONE;
+	}
+
+	/**
+	 * Top surface (world Y) of the floor the column rests on, scanning from
+	 * {@code startY} down FLOOR_SCAN_DEPTH blocks. Returns null when
+	 * no floor exists. The feet block itself is included: on floors with a
+	 * sub-full top (paths, slabs, snow) the companion's feet block IS solid.
+	 */
+	public static Double floorTop(Level level, BlockPos column, int startY) {
+		for (int y = startY; y >= startY - FLOOR_SCAN_DEPTH; y--) {
+			BlockPos pos = new BlockPos(column.getX(), y, column.getZ());
+			BlockState state = level.getBlockState(pos);
+			if (state.isAir()) {
+				continue;
+			}
+			var shape = state.getCollisionShape(level, pos);
+			if (!shape.isEmpty()) {
+				return y + shape.max(Direction.Axis.Y);
+			}
+		}
+		return null;
+	}
+
+	/** Top surface (world Y) of the (already located) floor block at {@code floorPos}. */
+	public static double floorTopAt(Level level, BlockPos floorPos) {
+		BlockState state = level.getBlockState(floorPos);
+		return floorPos.getY() + state.getCollisionShape(level, floorPos).max(Direction.Axis.Y);
 	}
 
 	/** True when the column contains water anywhere between {@code feetY} and {@code feetY -4}. */
@@ -443,7 +525,7 @@ public final class HazardScanner {
 	 * Classifies the column at feet level: returns the floor Y (safe landing),
 	 * {@link #COLUMN_BLOCKED} when a hazard sits at body height or on the floor,
 	 * or {@link #COLUMN_VOID} when no floor exists within
-	 * {@value #FLOOR_SCAN_DEPTH} blocks down (drops of up to
+	 * FLOOR_SCAN_DEPTH blocks down (drops of up to
 	 * {@link #MAX_LANDING_DROP} are acceptable landings).
 	 */
 	private static int classifyColumn(Level level, BlockPos column, int feetY) {

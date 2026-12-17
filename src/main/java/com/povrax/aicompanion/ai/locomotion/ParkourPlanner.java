@@ -131,11 +131,20 @@ public final class ParkourPlanner {
 	}
 
 	private static List<Edge> edges(Level level, BlockPos from, BlockPos goal, int radius) {
-		List<Edge> result = new ArrayList<>(32);
+		List<Edge> result = new ArrayList<>(64);
+		// Actual walking surface under the start node. Integer Ys lie on
+		// floors whose top is below a full block (dirt paths 0.9375, slabs,
+		// snow layers): there the feet block itself is solid, and a Y-based
+		// comparison misreads flat ground as an unwalkable +1 step-up — the
+		// planner then reported "no path" on ordinary terrain.
+		Double fromTop = HazardScanner.floorTop(level, from, from.getY());
+		if (fromTop == null) {
+			return result;
+		}
 
 		// Walk edges: 8 neighbours, flat or down only (drops ≤ 3 come from the
-		// floor-scan depth). Step-ups of +1 are physically impossible to walk
-		// (step height 0.6), so they become jump edges below instead.
+		// floor-scan depth). Step-ups above the vanilla step height are
+		// physically impossible to walk, so they become jump edges below.
 		for (int dx = -1; dx <= 1; dx++) {
 			for (int dz = -1; dz <= 1; dz++) {
 				if (dx == 0 && dz == 0) {
@@ -147,40 +156,44 @@ public final class ParkourPlanner {
 					continue;
 				}
 				BlockPos node = new BlockPos(column.getX(), floorY + 1, column.getZ());
-				if (node.getY() > from.getY()) {
-					// Step-up: handled by the offset-1 jump edge.
+				double nodeTop = HazardScanner.floorTopAt(level, new BlockPos(column.getX(), floorY, column.getZ()));
+				if (nodeTop - fromTop > HazardScanner.STEP_HEIGHT + 1.0E-6) {
+					// Genuine step-up: handled by the jump edges below.
 					continue;
 				}
 				if (!inBounds(node, goal, radius) || !isWalkableNode(level, node)) {
 					continue;
 				}
-				double cost = 1.0 + Math.abs(node.getY() - from.getY()) * 0.5;
+				double cost = 1.0 + Math.abs(nodeTop - fromTop) * 0.5;
 				result.add(new Edge(node, cost, false));
 			}
 		}
 
-		// Jump edges: landings up to 4 blocks away in ANY direction — including
-		// non-square diagonals like (+2, +1) between floating islands. The
+		// Jump edges: landings up to 4 blocks away in ANY direction — positive
+		// AND negative X/Z (gaps behind the companion, e.g. a westbound run)
+		// and non-square diagonals like (+2, +1) between floating islands. The
 		// bounding rectangle between start and landing must be floorless so the
 		// jump never skips a walkable shortcut. Gains are capped at +1; drops
 		// come from the floor-scan depth (≤ 3).
-		for (int offsetX = 0; offsetX <= MAX_JUMP_OFFSET; offsetX++) {
-			for (int offsetZ = 0; offsetZ <= MAX_JUMP_OFFSET; offsetZ++) {
+		for (int offsetX = -MAX_JUMP_OFFSET; offsetX <= MAX_JUMP_OFFSET; offsetX++) {
+			for (int offsetZ = -MAX_JUMP_OFFSET; offsetZ <= MAX_JUMP_OFFSET; offsetZ++) {
 				if (offsetX == 0 && offsetZ == 0) {
 					continue;
 				}
-				int span = Math.max(offsetX, offsetZ);
+				int span = Math.max(Math.abs(offsetX), Math.abs(offsetZ));
 				BlockPos column = from.offset(offsetX, 0, offsetZ);
 				Integer floorY = findSafeFloor(level, column, from.getY());
 				if (floorY == null) {
 					continue;
 				}
 				BlockPos landing = new BlockPos(column.getX(), floorY + 1, column.getZ());
-				int gain = landing.getY() - from.getY();
-				if (gain > HazardScanner.MAX_LANDING_RISE) {
+				double landingTop = HazardScanner.floorTopAt(level,
+						new BlockPos(column.getX(), floorY, column.getZ()));
+				double gain = landingTop - fromTop;
+				if (gain > HazardScanner.MAX_LANDING_RISE + 1.0E-6) {
 					continue;
 				}
-				if (span == 1 && gain != HazardScanner.MAX_LANDING_RISE) {
+				if (span == 1 && Math.abs(gain - HazardScanner.MAX_LANDING_RISE) > 1.0E-6) {
 					// Adjacent columns that are flat or lower are walk edges.
 					continue;
 				}
@@ -197,10 +210,19 @@ public final class ParkourPlanner {
 		return result;
 	}
 
-	/** True when every cell strictly between {@code from} and the landing lacks a safe floor. */
+	/**
+	 * True when every cell strictly between {@code from} and the landing lacks
+	 * a safe floor. Handles signed offsets: the interior is the rectangle
+	 * spanned from (0,0) to (offsetX, offsetZ) in both directions, minus the
+	 * two endpoints (takeoff block and landing block).
+	 */
 	private static boolean rectangleIsFloorless(Level level, BlockPos from, int offsetX, int offsetZ) {
-		for (int sx = 0; sx <= offsetX; sx++) {
-			for (int sz = 0; sz <= offsetZ; sz++) {
+		int startX = Math.min(0, offsetX);
+		int endX = Math.max(0, offsetX);
+		int startZ = Math.min(0, offsetZ);
+		int endZ = Math.max(0, offsetZ);
+		for (int sx = startX; sx <= endX; sx++) {
+			for (int sz = startZ; sz <= endZ; sz++) {
 				if ((sx == 0 && sz == 0) || (sx == offsetX && sz == offsetZ)) {
 					continue;
 				}

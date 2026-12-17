@@ -33,6 +33,8 @@ public final class ParkourDriver {
 	private static final int RETRY_COOLDOWN = 40;
 	/** A jump edge is at most this far away horizontally. */
 	private static final double MAX_JUMP_DISTANCE = 5.0;
+	/** A step-up hop node sits adjacent (one block centre-to-centre ≈ 1.0). */
+	private static final double STEP_UP_MAX_DISTANCE = 1.6;
 	/** Arrival tolerance around a waypoint centre. */
 	private static final double ARRIVE_DISTANCE = 1.0;
 	private static final double ARRIVE_VERTICAL = 1.2;
@@ -129,8 +131,19 @@ public final class ParkourDriver {
 			}
 			if (companion.canLaunchParkour()) {
 				Vec3 heading = new Vec3(centre.x - self.x, 0.0, centre.z - self.z).normalize();
-				companion.launchParkourJump(heading);
-				tracker.record(tick, "parkour", "hop -> " + node.toShortString());
+				// A planner step-up node sits exactly one block up and right
+				// next to the companion: hop it with no air boost and no
+				// landing brake so momentum survives onto the ledge. Real gap
+				// jumps (two blocks and beyond) keep the boosted, braked
+				// launch — braking only ever belongs to gaps of >= 1 block.
+				boolean stepUp = node.getY() - self.y > 0.5 && horizontal <= STEP_UP_MAX_DISTANCE;
+				if (stepUp) {
+					companion.launchParkourStepUp(heading);
+					tracker.record(tick, "parkour", "step-up hop -> " + node.toShortString());
+				} else {
+					companion.launchParkourJump(heading);
+					tracker.record(tick, "parkour", "gap jump -> " + node.toShortString());
+				}
 			}
 			return Result.IN_PROGRESS;
 		}
