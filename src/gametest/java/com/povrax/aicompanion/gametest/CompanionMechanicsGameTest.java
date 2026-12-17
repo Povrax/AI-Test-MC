@@ -233,9 +233,11 @@ public final class CompanionMechanicsGameTest {
 					Component.literal("an unprimed creep must not trigger the fuse retreat, got:\n"
 							+ companion.getDebugTracker().tailText(30)));
 
-			// Phase 2: ignite — swell > 0.05 forces the 6.0-block retreat.
-			creeper.ignite();
-			helper.runAfterDelay(35, () -> {
+			// Phase 2: drive the fuse (swell climbs 1/tick, > 0.05 after a
+			// couple of ticks) — the 6.0-block retreat must kick in. The
+			// swell-only contract means NO flee may exist before this.
+			creeper.setSwellDir(1);
+			helper.runAfterDelay(15, () -> {
 				String tail = companion.getDebugTracker().tailText(50);
 				helper.assertTrue(tail.contains("creeper fuse burning"),
 						Component.literal("a burning fuse must trigger the retreat, got:\n" + tail));
@@ -244,12 +246,13 @@ public final class CompanionMechanicsGameTest {
 						Component.literal("the companion must hold ~6.0 from the primed creep, got "
 								+ distance));
 
-				// Phase 3: fuse goes cold — re-engage.
+				// Phase 3: fuse goes cold (swell counts back down to 0) —
+				// the fight must re-engage.
 				creeper.setSwellDir(-1);
-				helper.runAfterDelay(45, () -> {
-					helper.assertTrue(companion.getDebugTracker().tailText(45).contains("re-engaging"),
+				helper.runAfterDelay(30, () -> {
+					helper.assertTrue(companion.getDebugTracker().tailText(30).contains("re-engaging"),
 							Component.literal("the fight must re-engage once swell == 0, got:\n"
-									+ companion.getDebugTracker().tailText(45)));
+									+ companion.getDebugTracker().tailText(30)));
 					helper.succeed();
 				});
 			});

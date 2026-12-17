@@ -59,8 +59,6 @@ public class CompanionCombatGoal extends Goal {
 	 * hold 6.0 blocks until the swell drops back to zero.
 	 */
 	public static final double CREEPER_FLEE_DISTANCE = 6.0;
-	/** Extra retreat ticks right after striking a creep (spec item 5). */
-	private static final int CREEPER_STRIKE_LINGER_TICKS = 20;
 	/** Cluster radius for the strike knockback sweep (spec item 9). */
 	public static final double CLUSTER_RADIUS = 2.8;
 	private static final int STRAFE_FLIP_INTERVAL = 40;
@@ -76,8 +74,6 @@ public class CompanionCombatGoal extends Goal {
 	private int strafeSign = 1;
 	private int lastModeRecordTick = -1000;
 	private long lastCanUseCheck = 0L;
-	/** Ticks of retreat remaining right after a strike (spec item 5). */
-	private int creeperStrikeLinger = 0;
 	/** True while the current flee is driven by a creeper fuse (spec item 5). */
 	private boolean fleeFromCreeper = false;
 	/** Ticks until the next deep-target disengage is allowed (spec item 4). */
@@ -116,7 +112,6 @@ public class CompanionCombatGoal extends Goal {
 		this.attackCooldown = 0;
 		this.fleeTicks = 0;
 		this.fleeRepathCooldown = 0;
-		this.creeperStrikeLinger = 0;
 		this.fleeFromCreeper = false;
 		LivingEntity target = this.companion.getTarget();
 		this.getTracker().record(this.companion.tickCount, "combat",
@@ -232,14 +227,11 @@ public class CompanionCombatGoal extends Goal {
 
 		// --- Self-preservation: low HP, or a creep whose fuse is burning. ---
 		Creeper creeper = this.nearestCreeper(CREEPER_SCAN_RANGE);
-		if (this.creeperStrikeLinger > 0) {
-			this.creeperStrikeLinger--;
-		}
-		// Creeper fuse cycle (spec item 5): flee ONLY while swell > 0.05 or
-		// for a short window after a strike; an unprimed creep in range is a
-		// normal APPROACH/ATTACK, and the fight re-engages once swell == 0.
+		// Creeper fuse cycle (spec item 5, swell-only contract): flee ONLY
+		// while swell > 0.05; an unprimed creep in range is a normal
+		// APPROACH/ATTACK, and the fight re-engages once swell == 0.
 		boolean fuseBurning = creeper != null && creeper.getSwelling(1.0F) > 0.05F;
-		boolean creeperThreat = creeper != null && (fuseBurning || this.creeperStrikeLinger > 0);
+		boolean creeperThreat = fuseBurning;
 		if (this.fleeFromCreeper && !creeperThreat && healthRatio > CombatTactics.FLEE_HEALTH_RATIO) {
 			// Fuse went cold: drop the creeper flee and re-engage (spec item 5).
 			this.fleeTicks = 0;
@@ -306,11 +298,6 @@ public class CompanionCombatGoal extends Goal {
 			this.attackCooldown = ATTACK_COOLDOWN_TICKS;
 			// Hunger (spec item 9): landing a blow burns exhaustion.
 			this.companion.getFoodData().addExhaustion(0.1F);
-			if (target instanceof Creeper) {
-				// Right after a strike on a creep: keep retreating a little
-				// even if the swell has not started yet (spec item 5).
-				this.creeperStrikeLinger = CREEPER_STRIKE_LINGER_TICKS;
-			}
 			tracker.record(tick, "attack", "struck " + target.getName().getString() + " — pulling back");
 			this.sweepClusterKnockback(tracker, tick);
 			// Post-strike kite (spec item 6): after every strike, pull away
