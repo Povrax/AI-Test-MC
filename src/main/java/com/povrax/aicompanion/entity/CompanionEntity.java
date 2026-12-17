@@ -265,6 +265,10 @@ public class CompanionEntity extends TamableAnimal {
 		} else if (this.isEmoting()) {
 			Pose pose = this.getEmote().pose;
 			target = pose == Pose.SLEEPING ? Pose.STANDING : pose;
+		} else if (this.isShiftKeyDown()) {
+			// Player-style auto-sneak: locomotion owns the shift key, this
+			// method owns every pose transition (sit > emote > crouch).
+			target = Pose.CROUCHING;
 		}
 		if (this.getPose() != target) {
 			this.setPose(target);

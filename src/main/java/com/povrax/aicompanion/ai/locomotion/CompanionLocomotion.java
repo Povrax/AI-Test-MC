@@ -6,7 +6,6 @@ import com.povrax.aicompanion.entity.CompanionEntity;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.entity.LivingEntity;
-import net.minecraft.world.entity.Pose;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -108,10 +107,10 @@ public final class CompanionLocomotion {
 				this.wasNarrow = false;
 				this.awaitingLanding = false;
 				if (companion.isAlive()) {
-					// Ordered to sit: drop the auto-sneak so the seated pose
-					// is not left pitched forward by a stale crouch state.
+					// Ordered to sit: drop the auto-sneak shift key only —
+					// the entity's own applyEmotePose() owns the SITTING
+					// pose and must not be overridden here.
 					companion.setShiftKeyDown(false);
-					companion.setPose(Pose.STANDING);
 				}
 				return;
 			}
@@ -378,11 +377,13 @@ public final class CompanionLocomotion {
 	}
 
 	/**
-	 * Player-style auto-sneak: crouch while traversing a narrow bridge or
-	 * standing on a hazard edge (inside the hard buffer), stand otherwise.
-	 * The pose and the shift key both sync to the client, which drives the
-	 * render-state {@code crouching} flag and the vanilla sneaking limb pose.
-	 * Mid-hop the current state is kept; the next grounded tick recomputes.
+	 * Player-style auto-sneak: hold the shift key while traversing a narrow
+	 * bridge or standing on a hazard edge (inside the hard buffer), release
+	 * it otherwise. Only the key is touched here — the entity's own
+	 * applyEmotePose() turns it into Pose.CROUCHING so sitting and emote
+	 * poses always win, and the key syncs to the client for the render-state
+	 * {@code crouching} flag. Mid-hop the current state is kept; the next
+	 * grounded tick recomputes.
 	 */
 	private void updateAutoSneak(CompanionEntity companion, Vec3 motion, double horizontalSpeed) {
 		if (!companion.onGround()) {
@@ -392,9 +393,7 @@ public final class CompanionLocomotion {
 		Vec3 heading = pickHeading(companion, motion, horizontalSpeed);
 		boolean narrow = HazardScanner.isNarrowPath(companion.level(), feet, heading);
 		boolean hazardEdge = HazardScanner.isWithinHazardBuffer(companion.level(), feet);
-		boolean sneak = narrow || hazardEdge;
-		companion.setShiftKeyDown(sneak);
-		companion.setPose(sneak ? Pose.CROUCHING : Pose.STANDING);
+		companion.setShiftKeyDown(narrow || hazardEdge);
 	}
 
 	/**
