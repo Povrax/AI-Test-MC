@@ -4,14 +4,17 @@ import org.jspecify.annotations.Nullable;
 
 import com.povrax.aicompanion.entity.CompanionEntity;
 
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.equipment.Equippable;
 
 /**
  * Container menu for the companion inventory (spec item 8 + 3B item 3):
@@ -58,11 +61,17 @@ public class CompanionMenu extends AbstractContainerMenu {
 		this.entityId = entityId;
 
 		if (companion != null) {
-			// Armor column (left of the backpack, right of the preview).
-			this.addSlot(new Slot(companion.getInventory(), CompanionEntity.SLOT_HEAD, 84, 10, Slot.Section.EQUIPMENT));
-			this.addSlot(new Slot(companion.getInventory(), CompanionEntity.SLOT_CHEST, 84, 28, Slot.Section.EQUIPMENT));
-			this.addSlot(new Slot(companion.getInventory(), CompanionEntity.SLOT_LEGS, 84, 46, Slot.Section.EQUIPMENT));
-			this.addSlot(new Slot(companion.getInventory(), CompanionEntity.SLOT_FEET, 84, 64, Slot.Section.EQUIPMENT));
+			// Armor column (left of the backpack, right of the preview) —
+			// spec 4A item 2: strict EquipmentSlot filters, only matching
+			// armor may be placed (helmet → HEAD, chestplate → CHEST, ...).
+			this.addSlot(new ArmorSlot(companion.getInventory(), CompanionEntity.SLOT_HEAD, 84, 10,
+					EquipmentSlot.HEAD, Slot.Section.EQUIPMENT));
+			this.addSlot(new ArmorSlot(companion.getInventory(), CompanionEntity.SLOT_CHEST, 84, 28,
+					EquipmentSlot.CHEST, Slot.Section.EQUIPMENT));
+			this.addSlot(new ArmorSlot(companion.getInventory(), CompanionEntity.SLOT_LEGS, 84, 46,
+					EquipmentSlot.LEGS, Slot.Section.EQUIPMENT));
+			this.addSlot(new ArmorSlot(companion.getInventory(), CompanionEntity.SLOT_FEET, 84, 64,
+					EquipmentSlot.FEET, Slot.Section.EQUIPMENT));
 			// Main-hand / off-hand.
 			this.addSlot(new Slot(companion.getInventory(), CompanionEntity.SLOT_MAINHAND, 102, 28, Slot.Section.EQUIPMENT));
 			this.addSlot(new Slot(companion.getInventory(), CompanionEntity.SLOT_OFFHAND, 102, 46, Slot.Section.EQUIPMENT));
@@ -106,10 +115,11 @@ public class CompanionMenu extends AbstractContainerMenu {
 		if (this.companion == null) {
 			return ItemStack.EMPTY;
 		}
-		// ChestMenu-style two-way transfer (spec 3B item 3): companion
-		// slots (0..32) push into the player inventory (main, then
-		// hotbar); player slots push into the backpack first, then the
-		// equipment slots.
+		// ChestMenu-style two-way transfer (spec 3B item 3 + 4A item 2):
+		// companion slots (0..32) push into the player inventory (main,
+		// then hotbar); player slots push armor straight into its matching
+		// armor slot, everything else into the backpack first and only then
+		// the hand slots — armor-slot routing never bypasses mayPlace.
 		ItemStack clicked = ItemStack.EMPTY;
 		Slot slot = this.slots.get(slotIndex);
 		if (slot != null && slot.hasItem()) {
@@ -120,9 +130,20 @@ public class CompanionMenu extends AbstractContainerMenu {
 						&& !this.moveItemStackTo(stack, PLAYER_MAIN_START + 27, this.slots.size(), true)) {
 					return ItemStack.EMPTY;
 				}
-			} else if (!this.moveItemStackTo(stack, EQUIPMENT_SLOT_COUNT, COMPANION_SLOT_COUNT, false)
-					&& !this.moveItemStackTo(stack, 0, EQUIPMENT_SLOT_COUNT, false)) {
-				return ItemStack.EMPTY;
+			} else {
+				EquipmentSlot armor = armorSlotOf(stack);
+				boolean moved;
+				if (armor != null) {
+					int armorIndex = armorMenuIndex(armor);
+					moved = this.moveItemStackTo(stack, armorIndex, armorIndex + 1, false)
+							|| this.moveItemStackTo(stack, EQUIPMENT_SLOT_COUNT, COMPANION_SLOT_COUNT, false);
+				} else {
+					moved = this.moveItemStackTo(stack, EQUIPMENT_SLOT_COUNT, COMPANION_SLOT_COUNT, false)
+							|| this.moveItemStackTo(stack, EQUIPMENT_SLOT_COUNT - 2, EQUIPMENT_SLOT_COUNT, false);
+				}
+				if (!moved) {
+					return ItemStack.EMPTY;
+				}
 			}
 			if (stack.isEmpty()) {
 				slot.setByPlayer(ItemStack.EMPTY);
@@ -131,6 +152,53 @@ public class CompanionMenu extends AbstractContainerMenu {
 			}
 		}
 		return clicked;
+	}
+
+	/**
+	 * The armor slot (menu index 0..3) an item belongs in, or null when the
+	 * item is not armor for the HEAD/CHEST/LEGS/FEET slots (spec 4A item 2).
+	 */
+	private static @Nullable EquipmentSlot armorSlotOf(ItemStack stack) {
+		Equippable equippable = stack.get(DataComponents.EQUIPPABLE);
+		if (equippable == null) {
+			return null;
+		}
+		return switch (equippable.slot()) {
+			case HEAD, CHEST, LEGS, FEET -> equippable.slot();
+			default -> null;
+		};
+	}
+
+	/** Menu index of an armor slot: the four armor slots are added first (0..3). */
+	private static int armorMenuIndex(EquipmentSlot slot) {
+		return switch (slot) {
+			case HEAD -> 0;
+			case CHEST -> 1;
+			case LEGS -> 2;
+			case FEET -> 3;
+			default -> -1;
+		};
+	}
+
+	/**
+	 * A slot that only accepts the matching {@link EquipmentSlot} armor
+	 * piece (spec 4A item 2): rotten flesh, blocks, weapons and mismatched
+	 * armor pieces are all rejected by {@link #mayPlace(ItemStack)}.
+	 */
+	private static final class ArmorSlot extends Slot {
+		private final EquipmentSlot expected;
+
+		ArmorSlot(net.minecraft.world.Container container, int index, int x, int y, EquipmentSlot expected,
+				Section section) {
+			super(container, index, x, y, section);
+			this.expected = expected;
+		}
+
+		@Override
+		public boolean mayPlace(ItemStack stack) {
+			Equippable equippable = stack.get(DataComponents.EQUIPPABLE);
+			return equippable != null && equippable.slot() == this.expected;
+		}
 	}
 
 	@Override

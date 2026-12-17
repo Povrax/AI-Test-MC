@@ -130,6 +130,14 @@ public final class HazardScanner {
 	 * body occupies plus its floor.
 	 */
 	public static boolean isWithinHazardBuffer(Level level, BlockPos pos) {
+		return isWithinHazardBuffer(level, pos, HAZARD_CLEARANCE);
+	}
+
+	/**
+	 * Same check with a custom horizontal clearance (spec 4A item 4 uses
+	 * 1.5 blocks for the anti-push guard).
+	 */
+	public static boolean isWithinHazardBuffer(Level level, BlockPos pos, double clearance) {
 		double px = pos.getX() + 0.5;
 		double pz = pos.getZ() + 0.5;
 		for (int dx = -2; dx <= 2; dx++) {
@@ -141,13 +149,46 @@ public final class HazardScanner {
 					}
 					double closestX = Math.max(hazardPos.getX(), Math.min(px, hazardPos.getX() + 1.0));
 					double closestZ = Math.max(hazardPos.getZ(), Math.min(pz, hazardPos.getZ() + 1.0));
-					if (Math.hypot(px - closestX, pz - closestZ) < HAZARD_CLEARANCE) {
+					if (Math.hypot(px - closestX, pz - closestZ) < clearance) {
 						return true;
 					}
 				}
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * True when a lava/fire barrier sits between two points (spec 4A item
+	 * 4): the straight horizontal line from {@code from} to {@code to} is
+	 * sampled every 0.5 blocks at feet and head height for lava (source or
+	 * flowing, via the lava fluid tag) or fire/soul-fire. Used with the
+	 * path check to drop a target standing across an uncrossable barrier
+	 * instead of staring at the lava edge.
+	 */
+	public static boolean isLavaBarrierBetween(Level level, Vec3 from, Vec3 to) {
+		double dx = to.x - from.x;
+		double dz = to.z - from.z;
+		double distance = Math.hypot(dx, dz);
+		if (distance < 1.0E-3) {
+			return false;
+		}
+		double unitX = dx / distance;
+		double unitZ = dz / distance;
+		int y = (int) Math.floor(from.y);
+		for (double step = 0.0; step <= distance + 1.0E-9; step += 0.5) {
+			BlockPos feet = BlockPos.containing(from.x + unitX * step, y, from.z + unitZ * step);
+			if (isLavaOrFire(level.getBlockState(feet)) || isLavaOrFire(level.getBlockState(feet.above()))) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static boolean isLavaOrFire(BlockState state) {
+		return state.getFluidState().is(FluidTags.LAVA)
+				|| state.is(Blocks.FIRE)
+				|| state.is(Blocks.SOUL_FIRE);
 	}
 
 	/**

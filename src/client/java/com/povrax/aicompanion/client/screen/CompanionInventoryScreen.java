@@ -2,9 +2,12 @@ package com.povrax.aicompanion.client.screen;
 
 import com.povrax.aicompanion.entity.CompanionEntity;
 import com.povrax.aicompanion.inventory.CompanionMenu;
+import com.povrax.aicompanion.network.CompanionNetwork;
 
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.GuiPipeline;
+import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.gui.screens.social.EntityPortraitWidget;
 import net.minecraft.network.chat.Component;
@@ -13,17 +16,19 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.entity.player.Inventory;
 
 /**
- * Companion inventory GUI (spec item 8 + 3B item 3): a 3D entity preview on
- * the left, the companion's 4 armor slots, main-hand / off-hand, the
- * 27-slot backpack, the player's 36 inventory slots (9 x 3 + hotbar), and
- * full 10-icon Health / Armor / Hunger bars with exact numbers
- * ({@code 24/24}, {@code X/20}, {@code 20/20}).
+ * Companion inventory GUI (spec item 8 + 3B item 3 + 4A item 2): a 3D
+ * entity preview on the left, the companion's 4 armor slots, main-hand /
+ * off-hand, the 27-slot backpack, the player's 36 inventory slots
+ * (9 x 3 + hotbar), full 10-icon Health / Armor / Hunger bars with exact
+ * numbers ({@code 24/24}, {@code X/20}, {@code 20/20}), and the Follow /
+ * Stay toggle button.
  *
- * <p>Every slot is drawn as a beveled dark-gray frame — {@code #8B8B8B}
- * interior with a 1px {@code #FFFFFF} top/left and {@code #373737}
- * bottom/right bevel. Slot widgets come from
- * {@link AbstractContainerScreen} automatically; this class draws the
- * panel, the frames, the portrait, the labels and the stat bars.
+ * <p>Authentic vanilla light-gray theme (spec 4A item 2): {@code #C6C6C6}
+ * panel fill with a 2px {@code #FFFFFF} top/left bevel, 2px
+ * {@code #555555} bottom/right bevel and a {@code #000000} outer border.
+ * Every slot is a crisp dark-gray frame — {@code #8B8B8B} interior with a
+ * {@code #373737} top/left inner shadow and {@code #FFFFFF} bottom/right
+ * inner highlight.
  */
 public class CompanionInventoryScreen extends AbstractContainerScreen<CompanionMenu> {
 	private static final Identifier HEART_FULL = Identifier.withDefaultNamespace("hud/heart/full");
@@ -36,14 +41,28 @@ public class CompanionInventoryScreen extends AbstractContainerScreen<CompanionM
 	private static final Identifier FOOD_HALF = Identifier.withDefaultNamespace("hud/food_half");
 	private static final Identifier FOOD_EMPTY = Identifier.withDefaultNamespace("hud/food_empty");
 
-	/** Bevel colors (spec 3B item 3): interior + 1px light/dark edges. */
+	/** Vanilla light-gray panel colors (spec 4A item 2). */
+	private static final int PANEL_FILL = 0xFFC6C6C6;
+	private static final int PANEL_LIGHT = 0xFFFFFFFF;
+	private static final int PANEL_DARK = 0xFF555555;
+	private static final int PANEL_BORDER = 0xFF000000;
+
+	/** Crisp dark-gray slot frames (spec 4A item 2): interior + inner bevel. */
 	private static final int SLOT_INTERIOR = 0xFF8B8B8B;
-	private static final int SLOT_BEVEL_LIGHT = 0xFFFFFFFF;
-	private static final int SLOT_BEVEL_DARK = 0xFF373737;
+	private static final int SLOT_SHADOW = 0xFF373737;
+	private static final int SLOT_HIGHLIGHT = 0xFFFFFFFF;
 
 	/** Stat bar rows below the companion section (spec 3B item 3). */
 	private static final int STAT_ROW_ONE = 114;
 	private static final int STAT_ROW_TWO = 126;
+
+	/** Follow / Stay toggle (spec 4A item 2), below the portrait. */
+	private static final int FOLLOW_BUTTON_X = 84;
+	private static final int FOLLOW_BUTTON_Y = 94;
+	private static final int FOLLOW_BUTTON_WIDTH = 96;
+	private static final int FOLLOW_BUTTON_HEIGHT = 16;
+
+	private Button followButton;
 
 	public CompanionInventoryScreen(CompanionMenu menu, Inventory inventory, Component title) {
 		super(menu, inventory, title, 290, 230);
@@ -51,6 +70,26 @@ public class CompanionInventoryScreen extends AbstractContainerScreen<CompanionM
 		this.titleLabelY = 4;
 		this.inventoryLabelX = 8;
 		this.inventoryLabelY = 138;
+	}
+
+	@Override
+	protected void init() {
+		super.init();
+		this.followButton = this.addRenderableWidget(Button.builder(this.followLabel(), button -> {
+			if (this.menu != null) {
+				ClientPlayNetworking.send(new CompanionNetwork.ToggleFollowPayload(this.menu.getEntityId()));
+			}
+		}).bounds(this.leftPos + FOLLOW_BUTTON_X, this.topPos + FOLLOW_BUTTON_Y,
+				FOLLOW_BUTTON_WIDTH, FOLLOW_BUTTON_HEIGHT).build());
+	}
+
+	/**
+	 * Action label (spec 4A item 2): shows what the click will do — a
+	 * staying (seated) companion offers "Follow", a following one "Stay".
+	 */
+	private Component followLabel() {
+		CompanionEntity companion = this.menu != null ? this.menu.getCompanion() : null;
+		return Component.literal(companion != null && companion.isOrderedToSit() ? "Follow" : "Stay");
 	}
 
 	@Override
@@ -68,9 +107,17 @@ public class CompanionInventoryScreen extends AbstractContainerScreen<CompanionM
 		int xo = this.leftPos;
 		int yo = this.topPos;
 
-		// Panel background.
-		graphics.fill(xo, yo, xo + this.imageWidth, yo + this.imageHeight, 0xF0101020);
-		graphics.fill(xo + 1, yo + 1, xo + this.imageWidth - 1, yo + this.imageHeight - 1, 0xE0282840);
+		// Authentic vanilla light-gray panel (spec 4A item 2): black outer
+		// border, 2px white top/left bevel, 2px #555 bottom/right bevel,
+		// #C6C6C6 fill.
+		graphics.fill(xo, yo, xo + this.imageWidth, yo + this.imageHeight, PANEL_BORDER);
+		graphics.fill(xo + 1, yo + 1, xo + this.imageWidth - 1, yo + this.imageHeight - 1, PANEL_FILL);
+		graphics.fill(xo + 1, yo + 1, xo + this.imageWidth - 1, yo + 3, PANEL_LIGHT);
+		graphics.fill(xo + 1, yo + 1, xo + 3, yo + this.imageHeight - 1, PANEL_LIGHT);
+		graphics.fill(xo + 1, yo + this.imageHeight - 3, xo + this.imageWidth - 1, yo + this.imageHeight - 1,
+				PANEL_DARK);
+		graphics.fill(xo + this.imageWidth - 3, yo + 1, xo + this.imageWidth - 1, yo + this.imageHeight - 1,
+				PANEL_DARK);
 
 		// 3D entity preview on the left (spec item 8): rotates toward the mouse.
 		CompanionEntity companion = this.menu.getCompanion();
@@ -79,16 +126,22 @@ public class CompanionInventoryScreen extends AbstractContainerScreen<CompanionM
 					graphics, xo + 8, yo + 14, xo + 78, yo + 86, 34.0F, 0.0625F, companion);
 		}
 
-		// Beveled slot frames for EVERY bound slot: the companion's 33 and
-		// the player's 36 (spec 3B item 3).
+		// Follow / Stay button keeps its label in sync with the entity state
+		// (the server may flip it while this screen is open).
+		if (this.followButton != null) {
+			this.followButton.setMessage(this.followLabel());
+		}
+
+		// Crisp dark-gray slot frames for EVERY bound slot: the companion's
+		// 33 and the player's 36 (spec 4A item 2).
 		for (Slot slot : this.menu.slots) {
 			int sx = xo + slot.x;
 			int sy = yo + slot.y;
 			graphics.fill(sx, sy, sx + 16, sy + 16, SLOT_INTERIOR);
-			graphics.fill(sx, sy, sx + 16, sy + 1, SLOT_BEVEL_LIGHT);
-			graphics.fill(sx, sy, sx + 1, sy + 16, SLOT_BEVEL_LIGHT);
-			graphics.fill(sx, sy + 15, sx + 16, sy + 16, SLOT_BEVEL_DARK);
-			graphics.fill(sx + 15, sy, sx + 16, sy + 16, SLOT_BEVEL_DARK);
+			graphics.fill(sx, sy, sx + 16, sy + 1, SLOT_SHADOW);
+			graphics.fill(sx, sy, sx + 1, sy + 16, SLOT_SHADOW);
+			graphics.fill(sx, sy + 15, sx + 16, sy + 16, SLOT_HIGHLIGHT);
+			graphics.fill(sx + 15, sy, sx + 16, sy + 16, SLOT_HIGHLIGHT);
 		}
 
 		// Full 10-icon stat bars + exact numbers (spec 3B item 3):

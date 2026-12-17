@@ -36,6 +36,8 @@ import net.minecraft.world.item.alchemy.PotionContents;
 import net.minecraft.world.item.alchemy.Potions;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.pathfinder.Node;
+import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
@@ -64,6 +66,12 @@ public class CompanionCombatGoal extends Goal {
 	private static final double ARCHER_AWARENESS_RANGE = 16.0;
 	/** Raise the shield this many ticks before an arrow lands (spec 3B item 6). */
 	private static final int SHIELD_IMPACT_LEAD_TICKS = 8;
+	/** Rhythmic counter window (spec 4A item 5): shield drops for 15 ticks (14-16) after a block. */
+	public static final int SHIELD_COUNTER_WINDOW_TICKS = 15;
+	/** Raise when a melee enemy can strike within this many ticks (spec 4A item 5): 4. */
+	public static final int ENEMY_STRIKE_LEAD_TICKS = 4;
+	/** Vanilla melee attack cycle (spec 4A item 5): 20 ticks / 1.0 s. */
+	public static final int ENEMY_STRIKE_INTERVAL_TICKS = 20;
 	/** Melee emergency shield range (spec 3B item 6): 2.4 blocks. */
 	private static final double MELEE_SHIELD_RANGE = 2.4;
 	/** Creeper emergency shield range (spec 3B item 6): 3.5 blocks. */
@@ -109,6 +117,18 @@ public class CompanionCombatGoal extends Goal {
 	private boolean healingAttempted = false;
 	/** True while the sub-50% healing retreat runs (spec 3B item 6). */
 	private boolean healingRetreat = false;
+	/** Ticks left in the post-block shield counter window (spec 4A item 5). */
+	private int shieldCooldownTicks = 0;
+	/** Ticks until the current target's next melee strike (spec 4A item 5). */
+	private int enemyStrikeTimer = 0;
+	/** Previous hurtTime, used to spot fresh blows (spec 4A item 5). */
+	private int lastHurtTime = 0;
+	/** Whether the previous tick shielded against a creeper blast (spec 4A item 5). */
+	private boolean lastBlastShielding = false;
+	/** Previous arrow impact estimate, used to spot a deflection (spec 4A item 5). */
+	private double lastArrowImpact = Double.MAX_VALUE;
+	/** Throttle for the lava-barrier disengage record (spec 4A item 4). */
+	private int lastLavaDropTick = -1000;
 
 	public CompanionCombatGoal(CompanionEntity companion) {
 		this.companion = companion;
@@ -146,6 +166,14 @@ public class CompanionCombatGoal extends Goal {
 		this.fleeFromCreeper = false;
 		this.healingAttempted = false;
 		this.healingRetreat = false;
+		this.shieldCooldownTicks = 0;
+		this.enemyStrikeTimer = 0;
+		this.lastHurtTime = this.companion.hurtTime;
+		this.lastBlastShielding = false;
+		this.lastArrowImpact = Double.MAX_VALUE;
+		// lastLavaDropTick deliberately NOT reset: combat restarts every
+		// time the target is re-acquired, and a reset would defeat the
+		// 20-tick record throttle.
 		LivingEntity target = this.companion.getTarget();
 		this.getTracker().record(this.companion.tickCount, "combat",
 				"engaging " + (target != null ? target.getName().getString() : "target"));
@@ -224,6 +252,22 @@ public class CompanionCombatGoal extends Goal {
 				}
 				return;
 			}
+		}
+
+		// Lava-barrier target disengage (spec 4A item 4): when the target
+		// sits across an uncrossable lava/fire barrier and no path reaches
+		// it, drop the target instead of staring at the lava edge. Runs
+		// every tick so the nearest-attackable goal cannot keep a stale
+		// target alive between checks.
+		if (HazardScanner.isLavaBarrierBetween(this.companion.level(),
+				this.companion.position(), target.position())
+				&& !this.hasClearPathTo(target)) {
+			this.companion.setTarget(null);
+			if (tick - this.lastLavaDropTick >= 20) {
+				this.lastLavaDropTick = tick;
+				tracker.record(tick, "combat", "target across a lava barrier — disengaged");
+			}
+			return;
 		}
 
 		// --- Closest-hostile intercept (spec 3B item 4): always prioritize
@@ -653,27 +697,116 @@ public class CompanionCombatGoal extends Goal {
 		CompanionDebugTracker tracker = this.getTracker();
 		int tick = this.companion.tickCount;
 
+		// Rhythmic timers (spec 4A item 5): decay first.
+		if (this.shieldCooldownTicks > 0) {
+			this.shieldCooldownTicks--;
+		}
+		if (this.enemyStrikeTimer > 0) {
+			this.enemyStrikeTimer--;
+		}
+
+		// A fresh blow restarts the enemy's 20-tick attack cycle; a
+		// BLOCKED hit additionally opens the 15-tick counter window — the
+		// shield drops so the companion lands strikes before re-raising
+		// for the next incoming blow.
+		int hurt = this.companion.hurtTime;
+		if (hurt > 0 && this.lastHurtTime == 0) {
+			this.enemyStrikeTimer = ENEMY_STRIKE_INTERVAL_TICKS;
+			if (this.companion.isBlocking()) {
+				this.shieldCooldownTicks = SHIELD_COUNTER_WINDOW_TICKS;
+				tracker.record(tick, "shield",
+						"blocked a blow — counter window (" + SHIELD_COUNTER_WINDOW_TICKS + " ticks)");
+			}
+		}
+		this.lastHurtTime = hurt;
+
+		// Creeper blast just cleared (fled / expired / died): deflected —
+		// take the counter window before re-raising.
+		boolean blastWants = this.blastShieldWants();
+		if (!blastWants && this.lastBlastShielding) {
+			this.shieldCooldownTicks = SHIELD_COUNTER_WINDOW_TICKS;
+			tracker.record(tick, "shield",
+					"blast deflected — counter window (" + SHIELD_COUNTER_WINDOW_TICKS + " ticks)");
+		}
+		this.lastBlastShielding = blastWants;
+
+		// Incoming arrow reached the shield (or vanished while we blocked):
+		// deflected — take the counter window.
 		AbstractArrow arrow = this.nearestIncomingArrow();
-		if (arrow != null && this.arrowImpactTicks(arrow) <= SHIELD_IMPACT_LEAD_TICKS) {
+		double impact = arrow == null ? Double.MAX_VALUE : this.arrowImpactTicks(arrow);
+		if (this.lastArrowImpact <= 1.0 && impact > 1.0 && this.companion.isUsingItem()) {
+			this.shieldCooldownTicks = SHIELD_COUNTER_WINDOW_TICKS;
+			tracker.record(tick, "shield",
+					"arrow deflected — counter window (" + SHIELD_COUNTER_WINDOW_TICKS + " ticks)");
+		}
+		this.lastArrowImpact = impact;
+
+		// Counter window: the shield stays DOWN so counter-strikes land.
+		if (this.shieldCooldownTicks > 0) {
+			if (this.companion.isUsingItem()) {
+				this.companion.stopUsingItem();
+			}
+			return;
+		}
+
+		// Raise conditions (spec 3B item 6), synchronized with the enemy's
+		// attack cycle (spec 4A item 5).
+		if (arrow != null && impact <= SHIELD_IMPACT_LEAD_TICKS) {
 			this.raiseShield(hand, tracker, tick, "arrow inbound — shield up");
 			return;
 		}
-		Creeper creeper = this.nearestCreeper(BLAST_SHIELD_RANGE);
-		if (creeper != null && creeper.getSwelling(1.0F) > BLAST_SHIELD_SWELL
-				&& !CombatTactics.blastEscapeClears(this.companion.distanceTo(creeper),
-						creeper.getSwelling(1.0F))) {
+		if (blastWants) {
 			this.raiseShield(hand, tracker, tick, "creeper blast — shield up");
 			return;
 		}
 		LivingEntity melee = this.nearestHostileWithin(MELEE_SHIELD_RANGE);
-		if (melee != null) {
-			this.raiseShield(hand, tracker, tick, "melee inside 2.4 — shield up");
+		if (melee != null && shieldRaiseReady(this.enemyStrikeTimer, this.shieldCooldownTicks)) {
+			this.raiseShield(hand, tracker, tick, "enemy strike imminent — shield up");
 			return;
 		}
 		if (this.companion.isUsingItem()) {
 			this.companion.stopUsingItem();
 			tracker.record(tick, "shield", "threat cleared — shield down");
 		}
+	}
+
+	/**
+	 * The creeper-blast raise condition (spec 3B item 6 + 4A item 5): a
+	 * hot fuse inside blast range that the companion cannot out-run.
+	 */
+	private boolean blastShieldWants() {
+		Creeper creeper = this.nearestCreeper(BLAST_SHIELD_RANGE);
+		return creeper != null && creeper.getSwelling(1.0F) > BLAST_SHIELD_SWELL
+				&& !CombatTactics.blastEscapeClears(this.companion.distanceTo(creeper),
+						creeper.getSwelling(1.0F));
+	}
+
+	/**
+	 * Rhythm gate (spec 4A item 5): the shield may rise only outside the
+	 * post-block counter window and when the melee enemy's next strike
+	 * lands within {@value #ENEMY_STRIKE_LEAD_TICKS} ticks.
+	 */
+	public static boolean shieldRaiseReady(int enemyStrikeIn, int counterWindowLeft) {
+		return counterWindowLeft <= 0 && enemyStrikeIn <= ENEMY_STRIKE_LEAD_TICKS;
+	}
+
+	/**
+	 * True when a path actually reaches the target (spec 4A item 4):
+	 * mirrors vanilla {@code TargetGoal}'s end-node proximity test
+	 * (&le; 2.25 blocks&sup2;) so a partial path stalling at the lava
+	 * edge counts as "no path".
+	 */
+	private boolean hasClearPathTo(LivingEntity target) {
+		// 48-block cap: straight runs stay well under it, while any detour
+		// around a long lava strip exceeds it and is rejected.
+		Path path = this.companion.getNavigation().createPath(target.blockPosition(), 0, 48);
+		if (path == null || path.getEndNode() == null) {
+			return false;
+		}
+		Node end = path.getEndNode();
+		double dx = end.x - target.getBlockX();
+		double dz = end.z - target.getBlockZ();
+		return dx * dx + dz * dz <= 2.25;
 	}
 
 	/** Hand holding a usable shield, or null (spec 3B item 6: OFFHAND or MAINHAND). */

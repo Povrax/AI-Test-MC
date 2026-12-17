@@ -14,6 +14,9 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.EntityReference;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.player.Player;
 
 /**
  * Small payload set that lets the client-side voice assistant talk to the
@@ -34,6 +37,24 @@ public final class CompanionNetwork {
 					buf.writeBoolean(payload.spoken());
 				},
 				buf -> new SpeechPayload(buf.readUtf(2048), buf.readBoolean()));
+
+		@Override
+		public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+			return TYPE;
+		}
+	}
+
+	/**
+	 * Client → server: toggles the companion's follow/stay order from the
+	 * GUI button (spec 4A item 2). The server verifies ownership before
+	 * flipping {@code isOrderedToSit()}.
+	 */
+	public record ToggleFollowPayload(int entityId) implements CustomPacketPayload {
+		public static final CustomPacketPayload.Type<ToggleFollowPayload> TYPE = new CustomPacketPayload.Type<>(
+				Identifier.fromNamespaceAndPath(AICompanion.MOD_ID, "toggle_follow"));
+		public static final StreamCodec<RegistryFriendlyByteBuf, ToggleFollowPayload> CODEC = StreamCodec.composite(
+				net.minecraft.network.codec.ByteBufCodecs.VAR_INT, ToggleFollowPayload::entityId,
+				ToggleFollowPayload::new);
 
 		@Override
 		public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
@@ -132,6 +153,7 @@ public final class CompanionNetwork {
 	public static void registerPayloadTypes() {
 		PayloadTypeRegistry.serverboundPlay().register(SpeechPayload.TYPE, SpeechPayload.CODEC);
 		PayloadTypeRegistry.serverboundPlay().register(DebugTogglePayload.TYPE, DebugTogglePayload.CODEC);
+		PayloadTypeRegistry.serverboundPlay().register(ToggleFollowPayload.TYPE, ToggleFollowPayload.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(CompanionStatePayload.TYPE, CompanionStatePayload.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(CompanionReplyPayload.TYPE, CompanionReplyPayload.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(CompanionDebugPayload.TYPE, CompanionDebugPayload.CODEC);
@@ -154,8 +176,32 @@ public final class CompanionNetwork {
 			context.server().execute(() -> CompanionDebugSessions.get().set(player, payload.enabled()));
 		});
 
+		ServerPlayNetworking.registerGlobalReceiver(ToggleFollowPayload.TYPE, (payload, context) -> {
+			ServerPlayer player = context.player();
+			if (player == null) {
+				return;
+			}
+			context.server().execute(() -> handleToggleFollow(player, payload.entityId()));
+		});
+
 		ServerPlayConnectionEvents.DISCONNECT.register((listener, server) ->
 				CompanionDebugSessions.get().remove(listener.player.getUUID()));
+	}
+
+	/**
+	 * Applies a GUI follow/stay toggle (spec 4A item 2): only the owner's
+	 * UUID may flip {@code isOrderedToSit()} on the companion, so a stray
+	 * packet from any other player is ignored.
+	 */
+	public static void handleToggleFollow(Player player, int entityId) {
+		if (!(player.level().getEntity(entityId) instanceof CompanionEntity companion)) {
+			return;
+		}
+		EntityReference<LivingEntity> owner = companion.getOwnerReference();
+		if (owner == null || !owner.getUUID().equals(player.getUUID())) {
+			return;
+		}
+		companion.setOrderedToSit(!companion.isOrderedToSit());
 	}
 
 	/** Pushes the HUD state for a companion to a player when the client can receive it. */

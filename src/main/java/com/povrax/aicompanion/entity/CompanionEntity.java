@@ -12,11 +12,13 @@ import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
 import com.povrax.aicompanion.ai.follow.CompanionFollowGoal;
 import com.povrax.aicompanion.ai.follow.CompanionTemptGoal;
 import com.povrax.aicompanion.ai.locomotion.CompanionLocomotion;
+import com.povrax.aicompanion.ai.locomotion.HazardScanner;
 import com.povrax.aicompanion.ai.locomotion.ParkourRoute;
 import com.povrax.aicompanion.inventory.CompanionMenu;
 import com.povrax.aicompanion.registry.ModEntities;
 
 import net.fabricmc.fabric.api.menu.v1.ExtendedMenuProvider;
+import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
@@ -34,7 +36,9 @@ import net.minecraft.world.SimpleContainer;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.AgeableMob;
 import net.minecraft.world.entity.AnimationState;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityDimensions;
+import net.minecraft.world.entity.EntityReference;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -281,10 +285,104 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		this.goalSelector.addGoal(7, new LookAtPlayerGoal(this, Player.class, 8.0F));
 		this.goalSelector.addGoal(8, new RandomLookAroundGoal(this));
 
-		this.targetSelector.addGoal(1, new OwnerHurtByTargetGoal(this));
-		this.targetSelector.addGoal(2, new OwnerHurtTargetGoal(this));
-		this.targetSelector.addGoal(3, (new HurtByTargetGoal(this)).setAlertOthers());
+		// Friendly-fire filters (spec 4A item 3): the retaliation goals
+		// never lock onto the owner, a same-owner companion or any pet
+		// owned by the same player — even when the owner accidentally
+		// hits one companion.
+		this.targetSelector.addGoal(1, new OwnerHurtByTargetGoal(this) {
+			@Override
+			public boolean canUse() {
+				if (!super.canUse()) {
+					return false;
+				}
+				LivingEntity owner = CompanionEntity.this.getOwner();
+				return owner == null || !CompanionEntity.this.isFriendlyProtected(owner.getLastHurtByMob());
+			}
+		});
+		this.targetSelector.addGoal(2, new OwnerHurtTargetGoal(this) {
+			@Override
+			public boolean canUse() {
+				if (!super.canUse()) {
+					return false;
+				}
+				LivingEntity owner = CompanionEntity.this.getOwner();
+				return owner == null || !CompanionEntity.this.isFriendlyProtected(owner.getLastHurtMob());
+			}
+		});
+		this.targetSelector.addGoal(3, new HurtByTargetGoal(this) {
+			@Override
+			public boolean canUse() {
+				return super.canUse() && !CompanionEntity.this.isFriendlyProtected(this.mob.getLastHurtByMob());
+			}
+		}.setAlertOthers());
 		this.targetSelector.addGoal(4, new NearestAttackableTargetGoal<>(this, Monster.class, true, true));
+	}
+
+	// ------------------------------------------------------------------
+	// Friendly-fire immunity (spec 4A item 3) + hazard-edge anti-push
+	// guard (spec 4A item 4)
+	// ------------------------------------------------------------------
+
+	/**
+	 * A tamed companion never targets or damages its owner, another tamed
+	 * companion sharing the same owner, or any tamed pet owned by the same
+	 * player (spec 4A item 3). {@code Mob.setTarget} funnels through this
+	 * check via {@code asValidTarget}, so protected entities can never
+	 * become the target even if a retaliation goal tries.
+	 */
+	@Override
+	public boolean canAttack(LivingEntity target) {
+		return super.canAttack(target) && !this.isFriendlyProtected(target);
+	}
+
+	/** True when {@code target} falls under the friendly-fire shield (spec 4A item 3). */
+	public boolean isFriendlyProtected(LivingEntity target) {
+		if (target == null || target == this || !this.isTame()) {
+			return false;
+		}
+		EntityReference<LivingEntity> owner = this.getOwnerReference();
+		if (owner == null) {
+			return false;
+		}
+		if (owner.getUUID().equals(target.getUUID())) {
+			return true;
+		}
+		if (target instanceof TamableAnimal pet) {
+			EntityReference<LivingEntity> petOwner = pet.getOwnerReference();
+			return petOwner != null && owner.getUUID().equals(petOwner.getUUID());
+		}
+		return false;
+	}
+
+	/**
+	 * Anti-push collision guard (spec 4A item 4): while standing within
+	 * 1.5 blocks of lava/fire or at the lip of a &gt;3-block cliff, entity
+	 * collision pushes are ignored so companions can never shove each
+	 * other into the lava.
+	 */
+	@Override
+	public void push(Entity other) {
+		if (this.isHazardEdgeProtected()) {
+			return;
+		}
+		super.push(other);
+	}
+
+	/** True within 1.5 blocks of a buffered hazard or a &gt;3-block drop (spec 4A item 4). */
+	private boolean isHazardEdgeProtected() {
+		Level level = this.level();
+		BlockPos feet = this.blockPosition();
+		if (HazardScanner.isWithinHazardBuffer(level, feet, 1.5)) {
+			return true;
+		}
+		for (int dx = -1; dx <= 1; dx++) {
+			for (int dz = -1; dz <= 1; dz++) {
+				if (HazardScanner.isVoidBelow(level, feet.offset(dx, 0, dz), 3)) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	@Override

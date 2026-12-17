@@ -44,17 +44,23 @@ public class CompanionModel extends HumanoidModel<CompanionRenderState> {
 
 		if (state.seated) {
 			// Seated owns the whole pose: no crouch offsets and no idle
-			// sway may bleed in. Fold the legs forward and lower every part
-			// by 10 model units directly in code so the companion sits
-			// firmly on the ground regardless of the emote timer — and skip
-			// the SIT_DOWN keyframe here, or its position offset would
+			// sway may bleed in. The leg/arm pivots mirror vanilla
+			// HumanoidModel's riding block (spec 4A item 1) and every part
+			// drops by 10 model units so the companion sits firmly on the
+			// ground regardless of the emote timer. The armor layer bakes
+			// the SAME CompanionModel (see CompanionRenderer), so helmets,
+			// chestplates, leggings and boots stay locked onto the body
+			// through sitting, crouching and every emote — and the SIT_DOWN
+			// keyframe stays skipped here, or its position offset would
 			// layer on top of the drop and sink the model.
-			this.rightLeg.xRot = -((float) Math.PI / 2.0F);
-			this.leftLeg.xRot = -((float) Math.PI / 2.0F);
-			this.rightLeg.yRot = 0.0F;
-			this.leftLeg.yRot = 0.0F;
-			this.rightLeg.zRot = 0.02F;
-			this.leftLeg.zRot = -0.02F;
+			this.rightLeg.xRot = -1.4137167F;
+			this.leftLeg.xRot = -1.4137167F;
+			this.rightLeg.yRot = 0.31415927F;
+			this.leftLeg.yRot = -0.31415927F;
+			this.rightLeg.zRot = 0.07853982F;
+			this.leftLeg.zRot = -0.07853982F;
+			this.rightArm.xRot -= 0.62831855F;
+			this.leftArm.xRot -= 0.62831855F;
 			this.body.yRot = 0.0F;
 			this.head.y += 10.0F;
 			this.body.y += 10.0F;
