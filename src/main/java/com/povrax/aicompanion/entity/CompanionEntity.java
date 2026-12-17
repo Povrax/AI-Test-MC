@@ -7,6 +7,7 @@ import org.jspecify.annotations.Nullable;
 import com.povrax.aicompanion.AICompanion;
 import com.povrax.aicompanion.ai.combat.CompanionCombatGoal;
 import com.povrax.aicompanion.ai.cookie.CookieFetchGoal;
+import com.povrax.aicompanion.ai.cookie.TestCookie;
 import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
 import com.povrax.aicompanion.ai.follow.CompanionFollowGoal;
 import com.povrax.aicompanion.ai.follow.CompanionTemptGoal;
@@ -37,6 +38,7 @@ import net.minecraft.world.entity.EntityDimensions;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.SpawnGroupData;
@@ -436,6 +438,9 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	// Inventory / hunger (spec items 8 & 9)
 	// ------------------------------------------------------------------
 
+/** Pickup radius for ground drops (spec 3B item 3), blocks. */
+	private static final double PICKUP_RADIUS = 1.75;
+
 	/** The persistent 33-slot companion inventory (spec item 8). */
 	public SimpleContainer getInventory() {
 		return this.inventory;
@@ -512,6 +517,7 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 				this.entityData.set(DATA_FOOD_LEVEL, this.foodData.getFoodLevel());
 				this.entityData.set(DATA_FOOD_SATURATION, this.foodData.getSaturation());
 				this.entityData.set(DATA_FOOD_EXHAUSTION, this.foodData.getExhaustion());
+				this.pickupGroundItems();
 				this.locomotion.tick(this);
 				this.debugTracker.finalizeTick(this);
 			}
@@ -519,6 +525,38 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 			// Capture the failure for the debug dump instead of crashing the tick loop.
 			this.debugTracker.recordError(this.tickCount, error);
 			AICompanion.LOGGER.error("Companion tick failed", error);
+		}
+	}
+
+	/**
+	 * Ground pickup (spec 3B item 3): collects nearby {@link ItemEntity}
+	 * drops into the 33-slot inventory once their pickup delay has expired
+	 * ({@code !itemEntity.hasPickUpDelay()}). TestCookie drops stay on the
+	 * ground — they belong to the fetch goal.
+	 */
+	private void pickupGroundItems() {
+		AABB box = this.getBoundingBox().inflate(PICKUP_RADIUS);
+		for (ItemEntity item : this.level().getEntitiesOfClass(ItemEntity.class, box)) {
+			if (!item.isAlive() || item.hasPickUpDelay()) {
+				continue;
+			}
+			ItemStack stack = item.getItem();
+			if (stack.isEmpty() || TestCookie.isTestCookie(stack)) {
+				continue;
+			}
+			String label = stack.getHoverName().getString();
+			int before = stack.getCount();
+			ItemStack leftover = this.inventory.addItem(stack);
+			int added = before - leftover.getCount();
+			if (added <= 0) {
+				continue;
+			}
+			stack.shrink(added);
+			if (stack.isEmpty()) {
+				item.discard();
+			}
+			this.debugTracker.record(this.tickCount, "pickup",
+					"picked up " + added + "x " + label);
 		}
 	}
 
@@ -648,10 +686,11 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 
 	@Override
 	public @Nullable SpawnGroupData finalizeSpawn(ServerLevelAccessor level, DifficultyInstance difficulty, EntitySpawnReason spawnReason, @Nullable SpawnGroupData spawnGroupData) {
-		CompanionPersonality personality = CompanionPersonality.byOrdinal(this.random.nextInt(CompanionPersonality.values().length));
-		this.setPersonality(personality);
+		// Unified companion identity (spec 3B item 1): no random personality
+		// variants — every spawn is the single CHEERFUL companion.
+		this.setPersonality(CompanionPersonality.CHEERFUL);
 		if (this.random.nextBoolean()) {
-			this.playEmote(personality.favouriteEmote);
+			this.playEmote(CompanionPersonality.CHEERFUL.favouriteEmote);
 		} else if (this.random.nextInt(3) == 0) {
 			this.playEmote(CompanionEmote.DANCE);
 		}
@@ -662,10 +701,9 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	public @Nullable AgeableMob getBreedOffspring(ServerLevel level, AgeableMob partner) {
 		CompanionEntity child = ModEntities.COMPANION.create(level, EntitySpawnReason.BREEDING);
 		if (child != null) {
-			CompanionPersonality inherited = partner instanceof CompanionEntity other && this.random.nextBoolean()
-					? other.getPersonality()
-					: this.getPersonality();
-			child.setPersonality(inherited);
+			// Unified companion identity (spec 3B item 1): offspring inherit
+			// the single CHEERFUL identity like every other companion.
+			child.setPersonality(CompanionPersonality.CHEERFUL);
 		}
 		return child;
 	}

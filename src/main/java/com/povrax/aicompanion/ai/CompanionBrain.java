@@ -341,30 +341,14 @@ public final class CompanionBrain {
 		// Default: curious small talk, varied by personality and a per-companion counter.
 		int count = this.replyCounter.merge(companion.getUUID(), 1, Integer::sum);
 		int variant = Math.floorMod(count + companion.getPersonality().ordinal(), 4);
+		// Unified companion identity (spec 3B item 1): only CHEERFUL lines
+		// remain — the GRUMPY / CALM / PLUCKY variants are gone.
 		String[] defaults = switch (personality) {
 			case CHEERFUL -> new String[] {
 					"Ooh, tell me more!",
 					"That's interesting! What else is on your mind?",
 					"I love chatting with you!",
 					"Mmhmm! I'm listening!"
-			};
-			case GRUMPY -> new String[] {
-					"Hm. Go on.",
-					"That so?",
-					"Fascinating. Truly.",
-					"Uh-huh. And?"
-			};
-			case CALM -> new String[] {
-					"I see. Please, continue.",
-					"Interesting observation.",
-					"Noted. Is there more?",
-					"I am listening."
-			};
-			case PLUCKY -> new String[] {
-					"Whoa, really?!",
-					"Cool cool cool! Then what?",
-					"Count me in!",
-					"Ooh, an adventure idea?"
 			};
 		};
 		CompanionEmote defaultEmote = switch (variant) {
@@ -373,17 +357,16 @@ public final class CompanionBrain {
 			case 2 -> CompanionEmote.HAPPY;
 			default -> CompanionEmote.NONE;
 		};
-		return new Reply(defaults[variant], defaultEmote);
+		return new Reply(defaults[variant % defaults.length], defaultEmote);
 	}
 
-	/** Picks one of four personality-flavoured lines. */
+	/**
+	 * Picks the personality-flavoured line. Unified companion identity
+	 * (spec 3B item 1): only CHEERFUL remains, so the cheerful line always
+	 * wins — the extra parameters stay for call-site stability.
+	 */
 	private static String pick(CompanionPersonality personality, String cheerful, String grumpy, String calm, String plucky) {
-		return switch (personality) {
-			case CHEERFUL -> cheerful;
-			case GRUMPY -> grumpy;
-			case CALM -> calm;
-			case PLUCKY -> plucky;
-		};
+		return cheerful;
 	}
 
 	private static boolean containsAny(String haystack, String... needles) {

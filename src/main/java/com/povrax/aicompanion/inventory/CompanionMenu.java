@@ -14,12 +14,24 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 
 /**
- * Container menu for the companion inventory (spec item 8): 4 armor slots,
- * main-hand and off-hand, and the 27-slot backpack. The server builds it
- * directly from the companion; the client receives the entity id through
- * {@link Data} and resolves the companion locally.
+ * Container menu for the companion inventory (spec item 8 + 3B item 3):
+ * the companion's 33 slots (4 armor, main-hand, off-hand, 27-slot
+ * backpack) AND the player's 36 inventory slots (9 x 3 + hotbar), wired
+ * together with shift-click transfer ({@link #quickMoveStack}). The server
+ * builds it directly from the companion; the client receives the entity id
+ * through {@link Data} and resolves the companion locally.
  */
 public class CompanionMenu extends AbstractContainerMenu {
+	/** Equipment slots at menu indices 0..5 (armor x4 + hands x2). */
+	public static final int EQUIPMENT_SLOT_COUNT = 6;
+	/** Backpack slots at menu indices 6..32 (9 x 3). */
+	public static final int BACKPACK_SLOT_COUNT = 27;
+	/** All companion slots (menu indices 0..32); player slots follow. */
+	public static final int COMPANION_SLOT_COUNT = EQUIPMENT_SLOT_COUNT + BACKPACK_SLOT_COUNT;
+	/** First player main-inventory slot index (after the companion slots). */
+	private static final int PLAYER_MAIN_START = COMPANION_SLOT_COUNT;
+	/** Top of the player 9 x 3 grid inside the screen (spec 3B item 3). */
+	private static final int PLAYER_INVENTORY_TOP = 150;
 	/** Screen-opening payload: the companion's entity id (spec item 8). */
 	public record Data(int entityId) {
 		public static final StreamCodec<RegistryFriendlyByteBuf, Data> STREAM_CODEC = StreamCodec.composite(
@@ -63,6 +75,12 @@ public class CompanionMenu extends AbstractContainerMenu {
 				}
 			}
 		}
+
+		// The player's own 36 inventory slots (9 x 3 + hotbar) — spec 3B
+		// item 3: bound after the companion slots so shift-click can move
+		// items both ways. addStandardInventorySlots appends the 27 main
+		// slots first and the 9 hotbar slots at top + 58.
+		this.addStandardInventorySlots(playerInventory, 8, PLAYER_INVENTORY_TOP);
 	}
 
 	private static @Nullable CompanionEntity resolve(Inventory playerInventory, int entityId) {
@@ -85,8 +103,34 @@ public class CompanionMenu extends AbstractContainerMenu {
 
 	@Override
 	public ItemStack quickMoveStack(Player player, int slotIndex) {
-		// No player-inventory row in this screen; shift-click is a no-op.
-		return ItemStack.EMPTY;
+		if (this.companion == null) {
+			return ItemStack.EMPTY;
+		}
+		// ChestMenu-style two-way transfer (spec 3B item 3): companion
+		// slots (0..32) push into the player inventory (main, then
+		// hotbar); player slots push into the backpack first, then the
+		// equipment slots.
+		ItemStack clicked = ItemStack.EMPTY;
+		Slot slot = this.slots.get(slotIndex);
+		if (slot != null && slot.hasItem()) {
+			ItemStack stack = slot.getItem();
+			clicked = stack.copy();
+			if (slotIndex < COMPANION_SLOT_COUNT) {
+				if (!this.moveItemStackTo(stack, PLAYER_MAIN_START, PLAYER_MAIN_START + 27, true)
+						&& !this.moveItemStackTo(stack, PLAYER_MAIN_START + 27, this.slots.size(), true)) {
+					return ItemStack.EMPTY;
+				}
+			} else if (!this.moveItemStackTo(stack, EQUIPMENT_SLOT_COUNT, COMPANION_SLOT_COUNT, false)
+					&& !this.moveItemStackTo(stack, 0, EQUIPMENT_SLOT_COUNT, false)) {
+				return ItemStack.EMPTY;
+			}
+			if (stack.isEmpty()) {
+				slot.setByPlayer(ItemStack.EMPTY);
+			} else {
+				slot.setChanged();
+			}
+		}
+		return clicked;
 	}
 
 	@Override

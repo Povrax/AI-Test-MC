@@ -9,18 +9,24 @@ import net.minecraft.world.phys.Vec3;
 public final class WaterAssist {
 	/** Upward Y impulse applied when swimming into land (vanilla jump power). */
 	public static final double SHORE_CLIMB_POWER = 0.42;
-	/** Horizontal swim speed toward a submerged target, blocks/tick. */
-	public static final double DIVE_HORIZONTAL_SPEED = 0.2;
-	/** Vertical dive/climb speed cap, blocks/tick. */
-	private static final double DIVE_VERTICAL_SPEED = 0.15;
+	/**
+	 * Horizontal swim speed toward a submerged target, blocks/tick — capped
+	 * to vanilla player swim physics (spec 3B item 5): 0.12.
+	 */
+	public static final double DIVE_HORIZONTAL_SPEED = 0.12;
+	/** Vertical dive speed cap, blocks/tick (spec 3B item 5): 0.14. */
+	private static final double DIVE_VERTICAL_SPEED = 0.14;
 
 	// --- Aquatic survival (spec item 4) ---
 	/** Below this air supply the companion aborts dives and swims up. */
 	public static final int AIR_DIVE_CANCEL = 90;
 	/** Air supply that must be regained before diving resumes. */
 	public static final int AIR_ASCEND_UNTIL = 240;
-	/** Vertical swim-up speed while surfacing for air (spec: 0.28). */
-	public static final double SURFACE_ASCENT_SPEED = 0.28;
+	/**
+	 * Vertical swim-up speed while surfacing for air — the same vanilla
+	 * player vertical swim cap (spec 3B item 5): 0.14.
+	 */
+	public static final double SURFACE_ASCENT_SPEED = 0.14;
 	/** A target deeper than this below the companion is ignored (spec: 3.5). */
 	public static final double DEEP_TARGET_DROP = 3.5;
 	/** Hostiles this close at the surface keep the companion engaged (spec: 5.0). */

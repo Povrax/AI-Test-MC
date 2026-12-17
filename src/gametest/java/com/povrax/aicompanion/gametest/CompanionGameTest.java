@@ -33,18 +33,23 @@ public final class CompanionGameTest {
 	}
 
 	@GameTest(maxTicks = 60)
-	public void personalityRoundTrip(GameTestHelper helper) {
-		CompanionEntity companion = helper.spawnWithNoFreeWill(ModEntities.COMPANION, SPAWN_POS);
-
-		companion.setPersonality(CompanionPersonality.PLUCKY);
-		helper.assertTrue(companion.getPersonality() == CompanionPersonality.PLUCKY,
-				Component.literal("personality should round-trip"));
-		helper.assertTrue(companion.getPersonality().favouriteEmote == CompanionEmote.EXCITED,
-				Component.literal("plucky favourite emote should be excited"));
-
-		companion.setPersonality(CompanionPersonality.GRUMPY);
-		helper.assertTrue(companion.getPersonality() == CompanionPersonality.GRUMPY,
-				Component.literal("personality should change"));
+	public void unifiedCompanionIdentity(GameTestHelper helper) {
+		// Unified companion spawning (spec 3B item 1): no GRUMPY / CALM /
+		// PLUCKY variants — every spawn shares the single CHEERFUL identity
+		// and legacy variant names no longer resolve.
+		for (BlockPos pos : new BlockPos[] {new BlockPos(2, 1, 2), SPAWN_POS, new BlockPos(6, 1, 6)}) {
+			CompanionEntity companion = helper.spawnWithNoFreeWill(ModEntities.COMPANION, pos);
+			helper.assertTrue(companion.getPersonality() == CompanionPersonality.CHEERFUL,
+					Component.literal("every spawn must be the unified CHEERFUL identity, got "
+							+ companion.getPersonality()));
+		}
+		helper.assertTrue(CompanionPersonality.values().length == 1,
+				Component.literal("only the single unified identity should remain, got "
+						+ CompanionPersonality.values().length));
+		helper.assertTrue(CompanionPersonality.byName("grumpy") == null
+						&& CompanionPersonality.byName("calm") == null
+						&& CompanionPersonality.byName("plucky") == null,
+				Component.literal("legacy variant names must not resolve"));
 		helper.succeed();
 	}
 

@@ -12,7 +12,9 @@ import net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer;
 import net.minecraft.resources.Identifier;
 
 /**
- * Renders the companion using its humanoid model and per-personality texture.
+ * Renders the companion using its humanoid model and the single unified
+ * {@code cheerful.png} texture (spec 3B item 1 — no per-personality
+ * variants).
  *
  * <p>Equipment rendering (spec item 8): the base {@link HumanoidMobRenderer}
  * already attaches {@code ItemInHandLayer} (held weapon/tool/trident), and
@@ -21,10 +23,7 @@ import net.minecraft.resources.Identifier;
  */
 public class CompanionRenderer extends HumanoidMobRenderer<CompanionEntity, CompanionRenderState, CompanionModel> {
 	private static final Identifier[] TEXTURES = new Identifier[] {
-			texture("cheerful"),
-			texture("grumpy"),
-			texture("calm"),
-			texture("plucky")
+			texture("cheerful")
 	};
 
 	public CompanionRenderer(EntityRendererProvider.Context context) {

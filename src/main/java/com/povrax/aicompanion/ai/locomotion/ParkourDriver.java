@@ -6,6 +6,7 @@ import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
 import com.povrax.aicompanion.entity.CompanionEntity;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -156,6 +157,24 @@ public final class ParkourDriver {
 			return Result.IN_PROGRESS;
 		}
 
+		// Diagonal corner-cut hop (spec 3B item 2): vanilla PathNavigation
+		// refuses to cut a diagonal corner whose orthogonal side cells are
+		// air/drops, so a controlled hop carries the companion across
+		// toward the landing centre (node.x + 0.5, node.z + 0.5).
+		if (isAdjacentDiagonalStep(companion, node) && companion.canLaunchParkour()
+				&& !cornerCutWalkable(companion.level(), companion.blockPosition(), node)) {
+			Vec3 hopHeading = new Vec3(centre.x - self.x, 0.0, centre.z - self.z);
+			double headingLength = hopHeading.length();
+			if (headingLength > 1.0E-4) {
+				hopHeading = hopHeading.scale(1.0 / headingLength);
+				companion.launchParkourStepUp(hopHeading);
+				route.markMoved(tick);
+				tracker.record(tick, "parkour",
+						"diagonal corner hop -> " + node.toShortString());
+				return Result.IN_PROGRESS;
+			}
+		}
+
 		// Walk step: follow the waypoint with a light recalc rhythm.
 		if (route.moveDue(tick) || companion.getNavigation().isDone()) {
 			route.markMoved(tick);
@@ -167,6 +186,38 @@ public final class ParkourDriver {
 			}
 		}
 		return Result.IN_PROGRESS;
+	}
+
+	/**
+	 * True when the waypoint sits on the diagonal neighbour cell
+	 * (|dx| == |dz| == 1) of the companion's feet block — the only case
+	 * where vanilla corner-cutting applies (spec 3B item 2).
+	 */
+	private static boolean isAdjacentDiagonalStep(CompanionEntity companion, BlockPos node) {
+		BlockPos feet = companion.blockPosition();
+		int dx = node.getX() - feet.getX();
+		int dz = node.getZ() - feet.getZ();
+		return Math.abs(dx) == 1 && Math.abs(dz) == 1
+				&& Math.abs(node.getY() - feet.getY()) <= 1;
+	}
+
+	/**
+	 * True when BOTH orthogonal side cells of the corner cut have a safe
+	 * floor and two blocks of passability — only then can vanilla walk the
+	 * diagonal itself; otherwise the controlled hop takes over.
+	 */
+	private static boolean cornerCutWalkable(Level level, BlockPos from, BlockPos node) {
+		int dx = Integer.signum(node.getX() - from.getX());
+		int dz = Integer.signum(node.getZ() - from.getZ());
+		BlockPos sideA = new BlockPos(from.getX() + dx, from.getY(), from.getZ());
+		BlockPos sideB = new BlockPos(from.getX(), from.getY(), from.getZ() + dz);
+		return isWalkableCornerCell(level, sideA) && isWalkableCornerCell(level, sideB);
+	}
+
+	private static boolean isWalkableCornerCell(Level level, BlockPos cell) {
+		return HazardScanner.isSafeFloor(level, cell.below())
+				&& HazardScanner.isPassable(level, cell)
+				&& HazardScanner.isPassable(level, cell.above());
 	}
 
 	private static boolean needsReplan(ParkourRoute route, BlockPos destination) {

@@ -6,18 +6,15 @@ import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 
 /**
- * The companion's temperament. It colours both the things it says and the way it
- * reacts physically (via {@link CompanionEmote}).
+ * The companion's single unified identity (spec 3B item 1): every companion
+ * is the one {@link #CHEERFUL} personality — the old GRUMPY / CALM / PLUCKY
+ * variants are gone, and legacy saves carrying those names resolve back to
+ * CHEERFUL through {@link #byName}. It still colours the things the
+ * companion says and the way it reacts physically (via {@link CompanionEmote}).
  */
 public enum CompanionPersonality {
-	/** Warm, upbeat and always eager to help. */
-	CHEERFUL(0xD7A86E, ChatFormatting.YELLOW, CompanionEmote.HAPPY, "cheerful"),
-	/** Dry, snarky and fond of deadpan remarks. */
-	GRUMPY(0x7A6C5D, ChatFormatting.DARK_GRAY, CompanionEmote.ANNOYED, "grumpy"),
-	/** Calm, thoughtful and precise. */
-	CALM(0x8FA9B8, ChatFormatting.AQUA, CompanionEmote.THINKING, "calm"),
-	/** Bouncy, excitable and quick to show off. */
-	PLUCKY(0xD86F6F, ChatFormatting.RED, CompanionEmote.EXCITED, "plucky");
+	/** Warm, upbeat and always eager to help — the only companion identity. */
+	CHEERFUL(0xD7A86E, ChatFormatting.YELLOW, CompanionEmote.HAPPY, "cheerful");
 
 	public final int color;
 	public final ChatFormatting formatting;

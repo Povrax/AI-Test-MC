@@ -350,7 +350,7 @@ public final class CompanionLocomotion {
 			this.surfacingForAir = false;
 		}
 		// Low-oxygen ascent (spec item 4): cancel the dive and swim up at
-		// 0.28 until the air supply is back to 240.
+		// the vanilla vertical swim cap (0.14) until air is back to 240.
 		if (WaterAssist.shouldAscendForAir(companion.isInWater(), companion.getAirSupply(), this.surfacingForAir)) {
 			this.surfacingForAir = !WaterAssist.airRestored(companion.getAirSupply());
 			Vec3 breathMotion = companion.getDeltaMovement();
@@ -359,7 +359,7 @@ public final class CompanionLocomotion {
 			if (tick - this.lastWaterRecord >= 20) {
 				this.lastWaterRecord = tick;
 				tracker.record(tick, "water",
-						"low oxygen — surfacing (vy 0.28, air " + companion.getAirSupply() + ")");
+						"low oxygen — surfacing (vy 0.14, air " + companion.getAirSupply() + ")");
 			}
 			return;
 		}

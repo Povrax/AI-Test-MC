@@ -162,7 +162,8 @@ public final class CompanionSurvivalGameTest {
 	@GameTest(maxTicks = 160)
 	public void lowOxygenAscentSwimsUpForAir(GameTestHelper helper) {
 		// Low-oxygen ascent (spec item 4): below 90 air the dive is
-		// cancelled and the companion swims up at vy 0.28 until 240 air.
+		// cancelled and the companion swims up at the vanilla vertical
+		// swim cap (0.14, spec 3B item 5) until 240 air.
 		for (int x = 2; x <= 6; x++) {
 			for (int z = 2; z <= 6; z++) {
 				for (int y = 1; y <= 6; y++) {
@@ -174,8 +175,8 @@ public final class CompanionSurvivalGameTest {
 		companion.setAirSupply(10);
 		helper.runAfterDelay(5, () -> {
 			double vy = companion.getDeltaMovement().y;
-			helper.assertTrue(vy >= 0.25,
-					Component.literal("a breathless companion must swim up at ~0.28, got vy=" + vy));
+			helper.assertTrue(vy >= 0.13 && vy <= 0.145,
+					Component.literal("a breathless companion must swim up at the vanilla 0.14 cap, got vy=" + vy));
 			helper.assertTrue(companion.getDebugTracker().tailText(20).contains("low oxygen"),
 					Component.literal("the ascent must be recorded, got:\n"
 							+ companion.getDebugTracker().tailText(20)));

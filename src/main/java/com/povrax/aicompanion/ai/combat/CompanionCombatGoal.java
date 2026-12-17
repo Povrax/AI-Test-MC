@@ -18,9 +18,24 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.goal.Goal;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.entity.EntityTypes;
+import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.effect.MobEffectInstance;
+import net.minecraft.world.entity.effect.MobEffects;
 import net.minecraft.world.entity.monster.Creeper;
-import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
+import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownSplashPotion;
+import net.minecraft.world.item.BowItem;
+import net.minecraft.world.item.CrossbowItem;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.ShieldItem;
+import net.minecraft.world.item.alchemy.PotionContents;
+import net.minecraft.world.item.alchemy.Potions;
+import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -45,8 +60,21 @@ public class CompanionCombatGoal extends Goal {
 	public static final double APPROACH_SPEED = CompanionSpeeds.SPRINT_NAV;
 	public static final double RING_SPEED = CompanionSpeeds.WALK_NAV;
 	public static final double FLEE_SPEED = CompanionSpeeds.SPRINT_NAV;
-	private static final double KITE_RING_DISTANCE = 3.8;
 	private static final double[] KITE_ANGLES = {0.0, 45.0, -45.0, 90.0, -90.0};
+	/** Bow-draw awareness radius (spec 3B item 6): archers inside are watched. */
+	private static final double ARCHER_AWARENESS_RANGE = 16.0;
+	/** Raise the shield this many ticks before an arrow lands (spec 3B item 6). */
+	private static final int SHIELD_IMPACT_LEAD_TICKS = 8;
+	/** Melee emergency shield range (spec 3B item 6): 2.4 blocks. */
+	private static final double MELEE_SHIELD_RANGE = 2.4;
+	/** Creeper emergency shield range (spec 3B item 6): 3.5 blocks. */
+	private static final double BLAST_SHIELD_RANGE = 3.5;
+	/** Raise the shield when the fuse is already this hot (spec: > 0.70). */
+	private static final float BLAST_SHIELD_SWELL = 0.70F;
+	/** Sprint blocks/tick used by the blast-escape math (calibrated vanilla sprint). */
+	private static final double SPRINT_BLOCKS_PER_TICK = 0.28;
+	/** Healing retreat window (spec 3B item 6): 80 ticks of cover. */
+	private static final int HEAL_RETREAT_TICKS = 80;
 	private static final int ATTACK_COOLDOWN_TICKS = 20;
 	private static final int FLEE_DURATION_TICKS = 100;
 	private static final int FLEE_REPATH_INTERVAL = 40;
@@ -78,6 +106,10 @@ public class CompanionCombatGoal extends Goal {
 	private boolean fleeFromCreeper = false;
 	/** Ticks until the next deep-target disengage is allowed (spec item 4). */
 	private int deepIgnoreUntil = 0;
+	/** One healing attempt per fight (spec 3B item 6). */
+	private boolean healingAttempted = false;
+	/** True while the sub-50% healing retreat runs (spec 3B item 6). */
+	private boolean healingRetreat = false;
 
 	public CompanionCombatGoal(CompanionEntity companion) {
 		this.companion = companion;
@@ -113,6 +145,8 @@ public class CompanionCombatGoal extends Goal {
 		this.fleeTicks = 0;
 		this.fleeRepathCooldown = 0;
 		this.fleeFromCreeper = false;
+		this.healingAttempted = false;
+		this.healingRetreat = false;
 		LivingEntity target = this.companion.getTarget();
 		this.getTracker().record(this.companion.tickCount, "combat",
 				"engaging " + (target != null ? target.getName().getString() : "target"));
@@ -123,6 +157,10 @@ public class CompanionCombatGoal extends Goal {
 		this.companion.setAggressive(false);
 		this.companion.getNavigation().stop();
 		CompanionSpeeds.setSprinting(this.companion, false);
+		// Never leave a raised shield dangling after the fight (spec 3B item 6).
+		if (this.companion.isUsingItem()) {
+			this.companion.stopUsingItem();
+		}
 		this.getTracker().record(this.companion.tickCount, "combat", "disengaged");
 	}
 
@@ -130,6 +168,9 @@ public class CompanionCombatGoal extends Goal {
 	public void tick() {
 		try {
 			this.tickTactics();
+			// Shield pass (spec 3B item 6) runs after every tactics path,
+			// including the early returns (dodge / aquatic disengage).
+			this.updateShield();
 		} catch (Exception error) {
 			this.getTracker().recordError(this.companion.tickCount, error);
 			throw error;
@@ -186,44 +227,43 @@ public class CompanionCombatGoal extends Goal {
 			}
 		}
 
-		// --- Crowd edge-targeting (spec item 6): with 2+ hostiles within
-		// 6.0, switch to the perimeter hostile farthest from the centroid. ---
-		List<LivingEntity> crowd = this.collectHostiles(6.0);
-		if (crowd.size() >= 2) {
-			List<Vec3> crowdPositions = new ArrayList<>(crowd.size());
-			for (LivingEntity hostile : crowd) {
-				crowdPositions.add(hostile.position());
-			}
-			Vec3 centroid = CombatTactics.crowdCentroid(this.companion.position(), crowdPositions);
-			if (centroid.equals(Vec3.ZERO)) {
-				double sumX = 0.0;
-				double sumZ = 0.0;
-				for (Vec3 position : crowdPositions) {
-					sumX += position.x;
-					sumZ += position.z;
-				}
-				centroid = new Vec3(sumX / crowdPositions.size(), this.companion.getY(),
-						sumZ / crowdPositions.size());
-			}
-			LivingEntity farthest = null;
-			double farthestDistance = -1.0;
-			for (LivingEntity hostile : crowd) {
-				double dist = hostile.position().distanceToSqr(centroid);
-				if (dist > farthestDistance) {
-					farthestDistance = dist;
-					farthest = hostile;
-				}
-			}
-			if (farthest != null && farthest != target && farthest.isAlive()) {
-				this.companion.setTarget(farthest);
-				target = farthest;
-				tracker.record(tick, "combat",
-						"retargeted to perimeter threat (" + farthest.getName().getString() + ")");
-			}
+		// --- Closest-hostile intercept (spec 3B item 4): always prioritize
+		// the nearest hostile within 4.5 blocks so flankers are cut off
+		// before they strike from behind. ---
+		LivingEntity flanker = this.nearestHostileWithin(CombatTactics.NEAREST_HOSTILE_RADIUS);
+		if (flanker != null && flanker != target
+				&& this.companion.distanceToSqr(flanker) < this.companion.distanceToSqr(target)) {
+			this.companion.setTarget(flanker);
+			target = flanker;
+			tracker.record(tick, "combat",
+					"intercepting nearest flanker (" + flanker.getName().getString() + ")");
 		}
 
 		double distance = this.companion.distanceTo(target);
 		double healthRatio = this.companion.getHealth() / this.companion.getMaxHealth();
+
+		// --- PvP healing retreat (spec 3B item 6): below 50% health,
+		// sprint to cover 6.5 blocks away and heal from the inventory
+		// (splash potion at the feet / golden apple / potion / food)
+		// before re-engaging. ---
+		if (healthRatio < CombatTactics.HEAL_HEALTH_RATIO && !this.healingAttempted) {
+			this.healingAttempted = true;
+			this.healingRetreat = true;
+			if (this.fleeTicks <= 0) {
+				this.fleeTicks = HEAL_RETREAT_TICKS;
+				this.fleeRepathCooldown = 0;
+			}
+			tracker.record(tick, "heal", "health " + (int) Math.round(healthRatio * 100.0)
+					+ "% — healing retreat (6.5 blocks)");
+			this.tryHeal(tracker, tick);
+		}
+		if (this.healingRetreat && (healthRatio >= CombatTactics.HEAL_HEALTH_RATIO
+				|| this.fleeTicks <= 0)) {
+			// Healed (or the cover window expired): back to the fight.
+			this.healingRetreat = false;
+			this.fleeTicks = 0;
+			tracker.record(tick, "heal", "healing done — re-engaging");
+		}
 
 		// --- Self-preservation: low HP, or a creep whose fuse is burning. ---
 		Creeper creeper = this.nearestCreeper(CREEPER_SCAN_RANGE);
@@ -258,20 +298,31 @@ public class CompanionCombatGoal extends Goal {
 				? CombatTactics.Mode.FLEE
 				: CombatTactics.decide(healthRatio, distance, this.attackCooldown <= 0);
 
+		// Bow-draw awareness (spec 3B item 6): while a nearby archer
+		// (skeleton / stray / bogged / pillager) actively draws, keep
+		// lateral motion active instead of closing in a straight line.
+		if (mode != CombatTactics.Mode.FLEE && mode != CombatTactics.Mode.ATTACK
+				&& this.nearestDrawingArcher(ARCHER_AWARENESS_RANGE) != null) {
+			mode = CombatTactics.Mode.STRAFE;
+			recordModeThrottled(tracker, tick, "bow draw — strafing laterally");
+		}
+
 		tracker.setPhase("combat/" + mode.name().toLowerCase(Locale.ROOT),
 				target.getX(), target.getY(), target.getZ());
 
 		switch (mode) {
 			case FLEE -> this.tickFlee(target, creeperThreat, tracker, tick);
-			case ATTACK -> this.tickAttack(target, distance, tracker, tick);
+			case ATTACK -> this.tickAttack(target, tracker, tick);
 			case APPROACH -> {
 				tracker.setSpeedMode("sprint");
 				CompanionSpeeds.setSprinting(this.companion, true);
 				this.moveToTarget(target, APPROACH_SPEED);
 			}
 			case KITE -> {
-				tracker.setSpeedMode("walk");
-				CompanionSpeeds.setSprinting(this.companion, false);
+				// Sprint-kiting on the (possibly expanded) ring (spec 3B
+				// item 4); the sprint drops right before the next strike.
+				tracker.setSpeedMode("sprint");
+				CompanionSpeeds.setSprinting(this.companion, true);
 				this.tickRing(target, distance, tracker, tick, true);
 			}
 			case STRAFE -> {
@@ -289,10 +340,20 @@ public class CompanionCombatGoal extends Goal {
 		this.companion.getLookControl().setLookAt(target, 30.0F, 30.0F);
 	}
 
-	private void tickAttack(LivingEntity target, double distance, CompanionDebugTracker tracker, int tick) {
+	private void tickAttack(LivingEntity target, CompanionDebugTracker tracker, int tick) {
 		tracker.setSpeedMode("walk");
+		// Reset the sprint right before the strike (spec 3B item 4).
 		CompanionSpeeds.setSprinting(this.companion, false);
-		if (distance <= CombatTactics.ATTACK_RANGE && this.companion.getSensing().hasLineOfSight(target)) {
+		// Aim at the hitbox centre (spec 3B item 4): low 0.98-block baby
+		// hitboxes must never be missed by a feet-level aim.
+		Vec3 aimPoint = target.getBoundingBox().getCenter();
+		this.companion.getLookControl().setLookAt(aimPoint.x, aimPoint.y, aimPoint.z, 30.0F, 30.0F);
+		double reach = this.companion.position().distanceTo(aimPoint);
+		if (reach <= CombatTactics.ATTACK_RANGE && this.companion.getSensing().hasLineOfSight(target)) {
+			// Lower the shield immediately to counter-attack (spec 3B item 6).
+			if (this.companion.isUsingItem()) {
+				this.companion.stopUsingItem();
+			}
 			this.companion.swingForAttack(InteractionHand.MAIN_HAND);
 			this.companion.doHurtTarget(getServerLevel(this.companion), target);
 			this.attackCooldown = ATTACK_COOLDOWN_TICKS;
@@ -301,8 +362,9 @@ public class CompanionCombatGoal extends Goal {
 			tracker.record(tick, "attack", "struck " + target.getName().getString() + " — pulling back");
 			this.sweepClusterKnockback(tracker, tick);
 			// Post-strike kite (spec item 6): after every strike, pull away
-			// from the crowd centroid instead of holding position.
-			this.kiteAwayFromCrowd(tracker, tick);
+			// from the crowd centroid instead of holding position. Fast /
+			// baby targets get full sprint-kiting immediately (spec 3B item 4).
+			this.kiteAwayFromCrowd(target, tracker, tick);
 		} else {
 			this.moveToTarget(target, APPROACH_SPEED);
 		}
@@ -317,6 +379,8 @@ public class CompanionCombatGoal extends Goal {
 	 */
 	private void tickRing(LivingEntity target, double distance, CompanionDebugTracker tracker, int tick, boolean kiting) {
 		Vec3 away = this.awayVector(target);
+		Level level = this.companion.level();
+		Vec3 feetCentre = Vec3.atCenterOf(this.companion.blockPosition());
 		// Crowd centroid kiting (spec item 9): with 2+ hostiles inside the
 		// crowd radius the retreat aims away from their centroid instead of
 		// the single target.
@@ -330,14 +394,27 @@ public class CompanionCombatGoal extends Goal {
 		}
 		// Confined cave tunnel (spec item 10): suppress the angled strafe
 		// candidates and retreat strictly straight back along the axis.
-		boolean confined = HazardScanner.isConfinedTunnel(this.companion.level(),
+		boolean confined = HazardScanner.isConfinedTunnel(level,
 				this.companion.blockPosition(), away);
 		if (--this.strafeFlipCooldown <= 0) {
 			this.strafeFlipCooldown = STRAFE_FLIP_INTERVAL;
 			this.strafeSign = -this.strafeSign;
 		}
 
-		double radius = kiting ? KITE_RING_DISTANCE : Math.max(3.6, Math.min(6.0, distance));
+		// Hazard-safe 360° breakout (spec 3B item 5): every candidate
+		// retreat vector is ray-checked 3.5 blocks ahead; directions that
+		// lead toward lava/fire or off a >3-block drop are strictly
+		// rejected. When NO direction survives the ray, hold position.
+		double[] candidateAngles = confined ? new double[] {0.0} : KITE_ANGLES;
+		Vec3 primary = CombatTactics.widestEscapeAngle(away, candidateAngles,
+				dir -> HazardScanner.escapeRayClearance(level, feetCentre, dir));
+		if (primary.equals(Vec3.ZERO)) {
+			tracker.record(tick, "hazard", "breakout blocked — every escape ray hits a hazard");
+			return;
+		}
+
+		double ring = this.kiteRingDistance();
+		double radius = kiting ? ring : Math.max(3.6, Math.min(6.0, distance));
 		recordModeThrottled(tracker, tick, (kiting ? "retreat" : "strafe")
 				+ " ring r=" + Math.round(radius * 10.0) / 10.0);
 
@@ -347,9 +424,12 @@ public class CompanionCombatGoal extends Goal {
 		Vec3 bestDir = away;
 		Vec3 secondDir = away;
 		if (kiting) {
-			double[] angles = confined ? new double[] {0.0} : KITE_ANGLES;
-			for (double angle : angles) {
+			for (double angle : candidateAngles) {
 				Vec3 dir = CombatTactics.rotateY(away, angle);
+				if (HazardScanner.escapeRayClearance(level, feetCentre, dir)
+						< CombatTactics.ESCAPE_RAY_LENGTH) {
+					continue; // strictly rejected (spec 3B item 5)
+				}
 				double score = this.scoreDestination(target, dir, radius);
 				if (score < bestScore) {
 					secondScore = bestScore;
@@ -370,6 +450,10 @@ public class CompanionCombatGoal extends Goal {
 							away
 					};
 			for (Vec3 dir : candidates) {
+				if (HazardScanner.escapeRayClearance(level, feetCentre, dir)
+						< CombatTactics.ESCAPE_RAY_LENGTH) {
+					continue; // strictly rejected (spec 3B item 5)
+				}
 				double score = this.scoreDestination(target, dir, radius);
 				if (score < bestScore) {
 					secondScore = bestScore;
@@ -413,10 +497,14 @@ public class CompanionCombatGoal extends Goal {
 			Vec3 escapeDir = HazardScanner.isConfinedTunnel(this.companion.level(), origin, away)
 					? away
 					: HazardScanner.safestEscapeDir(this.companion.level(), origin, away);
-			// Creeper swell kiting (spec item 6) runs further out than a health flee.
+			// Creeper swell kiting (spec item 6) runs further out than a
+			// health flee; the healing retreat (spec 3B item 6) backs off
+			// exactly 6.5 blocks away from the hostiles.
 			double[] ranges = creeperThreat
 					? new double[] {CREEPER_FLEE_DISTANCE, 14.0}
-					: new double[] {14.0, 7.0};
+					: this.healingRetreat
+							? new double[] {CombatTactics.HEAL_RETREAT_DISTANCE, 14.0}
+							: new double[] {14.0, 7.0};
 
 			boolean reached = false;
 			for (double range : ranges) {
@@ -449,30 +537,12 @@ public class CompanionCombatGoal extends Goal {
 			return false;
 		}
 		this.dodgeCooldown = DODGE_COOLDOWN_TICKS;
-		Level level = this.companion.level();
-		AABB scan = this.companion.getBoundingBox().inflate(10.0);
-		AABB dangerZone = this.companion.getBoundingBox().inflate(0.6);
-		AbstractArrow nearest = null;
-		double nearestDist = Double.MAX_VALUE;
-		for (AbstractArrow arrow : level.getEntitiesOfClass(AbstractArrow.class, scan,
-				incoming -> incoming.isAlive() && incoming.getOwner() != this.companion)) {
-			Vec3 velocity = arrow.getDeltaMovement();
-			if (velocity.lengthSqr() < 1.0E-4) {
-				continue;
-			}
-			Vec3 rayEnd = arrow.position().add(velocity.scale(40.0));
-			if (dangerZone.clip(arrow.position(), rayEnd).isEmpty()) {
-				continue;
-			}
-			double dist = arrow.distanceToSqr(this.companion);
-			if (dist < nearestDist) {
-				nearestDist = dist;
-				nearest = arrow;
-			}
-		}
+		AbstractArrow nearest = this.nearestIncomingArrow();
 		if (nearest == null) {
 			return false;
 		}
+		Level level = this.companion.level();
+		double nearestDist = nearest.distanceToSqr(this.companion);
 		Vec3 velocity = nearest.getDeltaMovement();
 		double horizontal = Math.hypot(velocity.x, velocity.z);
 		if (horizontal < 1.0E-4) {
@@ -528,6 +598,186 @@ public class CompanionCombatGoal extends Goal {
 		return BlockPos.containing(landing.x, from.y, landing.z);
 	}
 
+	/**
+	 * Nearest {@link AbstractArrow} whose velocity ray clips the companion's
+	 * body box inflated by 0.6 — shared by the matrix dodge and the shield
+	 * timing pass (spec 3B item 6).
+	 */
+	private @Nullable AbstractArrow nearestIncomingArrow() {
+		Level level = this.companion.level();
+		AABB scan = this.companion.getBoundingBox().inflate(10.0);
+		AABB dangerZone = this.companion.getBoundingBox().inflate(0.6);
+		AbstractArrow nearest = null;
+		double nearestDist = Double.MAX_VALUE;
+		for (AbstractArrow arrow : level.getEntitiesOfClass(AbstractArrow.class, scan,
+				incoming -> incoming.isAlive() && incoming.getOwner() != this.companion)) {
+			Vec3 velocity = arrow.getDeltaMovement();
+			if (velocity.lengthSqr() < 1.0E-4) {
+				continue;
+			}
+			Vec3 rayEnd = arrow.position().add(velocity.scale(40.0));
+			if (dangerZone.clip(arrow.position(), rayEnd).isEmpty()) {
+				continue;
+			}
+			double dist = arrow.distanceToSqr(this.companion);
+			if (dist < nearestDist) {
+				nearestDist = dist;
+				nearest = arrow;
+			}
+		}
+		return nearest;
+	}
+
+	/** Ticks until an arrow at its current speed reaches the companion. */
+	private double arrowImpactTicks(AbstractArrow arrow) {
+		double speed = arrow.getDeltaMovement().length();
+		if (speed < 1.0E-4) {
+			return Double.MAX_VALUE;
+		}
+		return arrow.position().distanceTo(this.companion.position()) / speed;
+	}
+
+	/**
+	 * Shield pass (spec 3B item 6): raises the shield for an inbound arrow
+	 * right before impact, for a hot creeper blast that escape cannot
+	 * clear, and for a melee strike incoming inside 2.4 blocks — then
+	 * lowers it so the companion can counter-attack.
+	 */
+	private void updateShield() {
+		InteractionHand hand = this.shieldHand();
+		if (hand == null) {
+			if (this.companion.isUsingItem()) {
+				this.companion.stopUsingItem();
+			}
+			return;
+		}
+		CompanionDebugTracker tracker = this.getTracker();
+		int tick = this.companion.tickCount;
+
+		AbstractArrow arrow = this.nearestIncomingArrow();
+		if (arrow != null && this.arrowImpactTicks(arrow) <= SHIELD_IMPACT_LEAD_TICKS) {
+			this.raiseShield(hand, tracker, tick, "arrow inbound — shield up");
+			return;
+		}
+		Creeper creeper = this.nearestCreeper(BLAST_SHIELD_RANGE);
+		if (creeper != null && creeper.getSwelling(1.0F) > BLAST_SHIELD_SWELL
+				&& !CombatTactics.blastEscapeClears(this.companion.distanceTo(creeper),
+						creeper.getSwelling(1.0F))) {
+			this.raiseShield(hand, tracker, tick, "creeper blast — shield up");
+			return;
+		}
+		LivingEntity melee = this.nearestHostileWithin(MELEE_SHIELD_RANGE);
+		if (melee != null) {
+			this.raiseShield(hand, tracker, tick, "melee inside 2.4 — shield up");
+			return;
+		}
+		if (this.companion.isUsingItem()) {
+			this.companion.stopUsingItem();
+			tracker.record(tick, "shield", "threat cleared — shield down");
+		}
+	}
+
+	/** Hand holding a usable shield, or null (spec 3B item 6: OFFHAND or MAINHAND). */
+	private @Nullable InteractionHand shieldHand() {
+		if (this.companion.getItemInHand(InteractionHand.OFF_HAND).getItem() instanceof ShieldItem) {
+			return InteractionHand.OFF_HAND;
+		}
+		if (this.companion.getItemInHand(InteractionHand.MAIN_HAND).getItem() instanceof ShieldItem) {
+			return InteractionHand.MAIN_HAND;
+		}
+		return null;
+	}
+
+	private void raiseShield(InteractionHand hand, CompanionDebugTracker tracker, int tick, String reason) {
+		if (!this.companion.isUsingItem()) {
+			this.companion.startUsingItem(hand);
+			tracker.record(tick, "shield", reason);
+		}
+	}
+
+	/**
+	 * Inventory heal for the PvP retreat (spec 3B item 6), in priority
+	 * order: Splash Potion of Healing thrown straight down at the feet
+	 * (pitch 90), golden / enchanted golden apple effects, a drinkable
+	 * healing potion, then any food item.
+	 */
+	private void tryHeal(CompanionDebugTracker tracker, int tick) {
+		SimpleContainer inventory = this.companion.getInventory();
+		for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+			ItemStack stack = inventory.getItem(slot);
+			if (stack.isEmpty()) {
+				continue;
+			}
+			if (stack.is(Items.SPLASH_POTION) && isHealingPotion(stack)) {
+				this.throwHealingSplash(stack);
+				stack.shrink(1);
+				tracker.record(tick, "heal", "splash healing potion — thrown at feet (pitch 90)");
+				return;
+			}
+		}
+		for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+			ItemStack stack = inventory.getItem(slot);
+			boolean golden = stack.is(Items.GOLDEN_APPLE);
+			boolean enchanted = stack.is(Items.ENCHANTED_GOLDEN_APPLE);
+			if (!golden && !enchanted) {
+				continue;
+			}
+			this.companion.addEffect(new MobEffectInstance(MobEffects.REGENERATION,
+					enchanted ? 400 : 100, 1));
+			this.companion.addEffect(new MobEffectInstance(MobEffects.ABSORPTION, 2400, 1));
+			if (enchanted) {
+				this.companion.addEffect(new MobEffectInstance(MobEffects.FIRE_RESISTANCE, 200, 0));
+			}
+			stack.shrink(1);
+			tracker.record(tick, "heal", (enchanted ? "enchanted golden apple" : "golden apple")
+					+ " consumed — re-engaging after cover");
+			return;
+		}
+		for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+			ItemStack stack = inventory.getItem(slot);
+			if (stack.is(Items.POTION) && isHealingPotion(stack)) {
+				this.companion.addEffect(new MobEffectInstance(MobEffects.INSTANT_HEALTH, 1, 0));
+				stack.shrink(1);
+				tracker.record(tick, "heal", "healing potion consumed");
+				return;
+			}
+		}
+		for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+			ItemStack stack = inventory.getItem(slot);
+			FoodProperties food = stack.get(DataComponents.FOOD);
+			if (food == null) {
+				continue;
+			}
+			this.companion.getFoodData().setFoodLevel(
+					Math.min(20, this.companion.getFoodData().getFoodLevel() + food.nutrition()));
+			this.companion.getFoodData().setSaturation(Math.min(
+					(float) this.companion.getFoodData().getFoodLevel(),
+					this.companion.getFoodData().getSaturation() + food.saturation()));
+			stack.shrink(1);
+			tracker.record(tick, "heal", "ate food — cover before re-engaging");
+			return;
+		}
+		tracker.record(tick, "heal", "no healing items — retreating to cover");
+	}
+
+	/** Throws a copy of the splash potion straight down at the feet (pitch 90). */
+	private void throwHealingSplash(ItemStack stack) {
+		Level level = this.companion.level();
+		ThrownSplashPotion potion = new ThrownSplashPotion(EntityTypes.SPLASH_POTION, level,
+				this.companion.getX(), this.companion.getEyeY(), this.companion.getZ(),
+				stack.copyWithCount(1));
+		potion.setOwner(this.companion);
+		// Pitch straight down (spec: pitch = 90.0F) so it pops at the feet.
+		potion.shootFromRotation(this.companion, 90.0F, this.companion.getYRot(), 0.0F, 0.6F, 1.0F);
+		level.addFreshEntity(potion);
+	}
+
+	/** True when the stack carries a Potion of Healing contents. */
+	private static boolean isHealingPotion(ItemStack stack) {
+		PotionContents contents = stack.get(DataComponents.POTION_CONTENTS);
+		return contents != null && contents.is(Potions.HEALING);
+	}
+
 	/** Nearest live creeper within {@code range}, or null (spec item 6). */
 	private Creeper nearestCreeper(double range) {
 		AABB box = this.companion.getBoundingBox().inflate(range);
@@ -557,41 +807,77 @@ public class CompanionCombatGoal extends Goal {
 	}
 
 	/**
+	 * Unified hostile predicate (spec 3B item 4): ANY living entity whose
+	 * target is this companion, ANY {@link Monster} (zombies, zombie
+	 * villagers, drowned, husks, spiders, skeletons, creepers,
+	 * vindicators, ...) or the current target counts as a hostile threat —
+	 * neutral/angry mobs (zombified piglins, hoglins, slimes, ...) that
+	 * turn on the companion are never ignored.
+	 */
+	private boolean isHostile(LivingEntity entity) {
+		if (!entity.isAlive() || entity == this.companion) {
+			return false;
+		}
+		if (entity == this.companion.getTarget()) {
+			return true;
+		}
+		if (entity instanceof Monster) {
+			return true;
+		}
+		return entity instanceof Mob mob && mob.getTarget() == this.companion;
+	}
+
+	/**
 	 * Hostile entities (the target plus mobs hunting this companion) within
-	 * {@code radius} blocks — the entity form used for crowd retargeting
-	 * (spec item 6).
+	 * {@code radius} blocks — the crowd pool for centroid kiting.
 	 */
 	private List<LivingEntity> collectThreats(double radius) {
 		AABB box = this.companion.getBoundingBox().inflate(radius);
-		LivingEntity target = this.companion.getTarget();
 		List<LivingEntity> threats = new ArrayList<>();
-		for (LivingEntity entity : this.companion.level().getEntitiesOfClass(LivingEntity.class, box)) {
-			if (!entity.isAlive() || entity == this.companion) {
-				continue;
-			}
-			boolean hostile = entity == target
-					|| (entity instanceof Mob mob && mob.getTarget() == this.companion);
-			if (hostile) {
-				threats.add(entity);
-			}
+		for (LivingEntity entity : this.companion.level().getEntitiesOfClass(LivingEntity.class, box,
+				this::isHostile)) {
+			threats.add(entity);
 		}
 		return threats;
 	}
 
-	/**
-	 * Any live enemy within {@code radius} blocks (plus the current target) —
-	 * the crowd pool used for perimeter retargeting (spec item 6).
-	 */
-	private List<LivingEntity> collectHostiles(double radius) {
+	/** Nearest unified-hostile inside {@code radius}, or null (spec 3B item 4). */
+	private @Nullable LivingEntity nearestHostileWithin(double radius) {
 		AABB box = this.companion.getBoundingBox().inflate(radius);
-		LivingEntity target = this.companion.getTarget();
-		List<LivingEntity> hostiles = new ArrayList<>();
+		LivingEntity nearest = null;
+		double nearestDistance = radius * radius;
+		for (LivingEntity entity : this.companion.level().getEntitiesOfClass(LivingEntity.class, box,
+				this::isHostile)) {
+			double distance = this.companion.distanceToSqr(entity);
+			if (distance <= nearestDistance) {
+				nearestDistance = distance;
+				nearest = entity;
+			}
+		}
+		return nearest;
+	}
+
+	/**
+	 * Nearest archer actively drawing a bow/crossbow within
+	 * {@value #ARCHER_AWARENESS_RANGE} blocks (spec 3B item 6): skeletons,
+	 * strays, boggeds and pillagers mid-draw keep the companion strafing.
+	 */
+	private @Nullable LivingEntity nearestDrawingArcher(double radius) {
+		AABB box = this.companion.getBoundingBox().inflate(radius);
+		LivingEntity nearest = null;
+		double nearestDistance = radius * radius;
 		for (LivingEntity entity : this.companion.level().getEntitiesOfClass(LivingEntity.class, box,
 				candidate -> candidate.isAlive() && candidate != this.companion
-						&& (candidate instanceof Enemy || candidate == target))) {
-			hostiles.add(entity);
+						&& candidate.isUsingItem()
+						&& (candidate.getUseItem().getItem() instanceof BowItem
+								|| candidate.getUseItem().getItem() instanceof CrossbowItem))) {
+			double distance = this.companion.distanceToSqr(entity);
+			if (distance <= nearestDistance) {
+				nearestDistance = distance;
+				nearest = entity;
+			}
 		}
-		return hostiles;
+		return nearest;
 	}
 
 	/**
@@ -603,7 +889,7 @@ public class CompanionCombatGoal extends Goal {
 		LivingEntity nearest = null;
 		double nearestDistance = radius * radius;
 		for (LivingEntity entity : this.companion.level().getEntitiesOfClass(LivingEntity.class, box,
-				candidate -> candidate.isAlive() && candidate instanceof Enemy && !candidate.isUnderWater())) {
+				candidate -> this.isHostile(candidate) && !candidate.isUnderWater())) {
 			double distance = this.companion.distanceToSqr(entity);
 			if (distance <= nearestDistance) {
 				nearestDistance = distance;
@@ -617,7 +903,7 @@ public class CompanionCombatGoal extends Goal {
 	 * Post-strike kite (spec item 6): navigation target that pulls the
 	 * companion away from the crowd centroid after every strike.
 	 */
-	private void kiteAwayFromCrowd(CompanionDebugTracker tracker, int tick) {
+	private void kiteAwayFromCrowd(LivingEntity target, CompanionDebugTracker tracker, int tick) {
 		List<LivingEntity> crowd = this.collectThreats(6.0);
 		if (crowd.isEmpty()) {
 			return;
@@ -630,10 +916,27 @@ public class CompanionCombatGoal extends Goal {
 		if (centroid.equals(Vec3.ZERO)) {
 			return;
 		}
-		Vec3 destination = CombatTactics.strikeKiteDestination(this.companion.position(), centroid,
-				KITE_RING_DISTANCE);
+		double ring = CombatTactics.kiteRingDistance(
+				target.getAttributeValue(Attributes.MOVEMENT_SPEED), target.isBaby());
+		Vec3 destination = CombatTactics.strikeKiteDestination(this.companion.position(), centroid, ring);
 		this.companion.getNavigation().moveTo(destination.x, destination.y, destination.z, FLEE_SPEED);
-		tracker.record(tick, "combat", "post-strike kite away from crowd centroid");
+		// Fast / baby targets get full sprint-kiting immediately after the
+		// strike (spec 3B item 4).
+		if (ring == CombatTactics.KITE_RING_FAST) {
+			CompanionSpeeds.setSprinting(this.companion, true);
+		}
+		tracker.record(tick, "combat", "post-strike kite away from crowd centroid"
+				+ (ring == CombatTactics.KITE_RING_FAST ? " (fast target — sprint)" : ""));
+	}
+
+	/** Dynamic kite ring for the current target (spec 3B item 4). */
+	private double kiteRingDistance() {
+		LivingEntity target = this.companion.getTarget();
+		if (target == null) {
+			return CombatTactics.KITE_RING_STANDARD;
+		}
+		return CombatTactics.kiteRingDistance(
+				target.getAttributeValue(Attributes.MOVEMENT_SPEED), target.isBaby());
 	}
 
 	/**

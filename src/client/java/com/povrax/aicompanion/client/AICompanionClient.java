@@ -7,7 +7,6 @@ import com.mojang.blaze3d.platform.InputConstants;
 import com.povrax.aicompanion.AICompanion;
 import com.povrax.aicompanion.client.debug.CompanionDebugState;
 import com.povrax.aicompanion.client.hud.CompanionDebugHudElement;
-import com.povrax.aicompanion.client.hud.CompanionHudElement;
 import com.povrax.aicompanion.client.render.CompanionRenderLayer;
 import com.povrax.aicompanion.client.render.CompanionModel;
 import com.povrax.aicompanion.client.render.CompanionRenderer;
@@ -74,10 +73,8 @@ public final class AICompanionClient implements ClientModInitializer {
 				ModMenus.COMPANION_INVENTORY,
 				CompanionInventoryScreen::new);
 
-		HudElementRegistry.attachElementBefore(
-				VanillaHudElements.CHAT,
-				Identifier.fromNamespaceAndPath(AICompanion.MOD_ID, "companion_card"),
-				new CompanionHudElement());
+		// Top-left status card disabled (spec 3B item 1): the F8 debug
+		// overlay (CompanionDebugHudElement) below stays registered.
 		HudElementRegistry.attachElementBefore(
 				VanillaHudElements.CHAT,
 				Identifier.fromNamespaceAndPath(AICompanion.MOD_ID, "companion_debug"),

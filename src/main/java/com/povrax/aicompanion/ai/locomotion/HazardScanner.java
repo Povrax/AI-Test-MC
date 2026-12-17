@@ -1,5 +1,6 @@
 package com.povrax.aicompanion.ai.locomotion;
 
+import com.povrax.aicompanion.ai.combat.CombatTactics;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -329,11 +330,62 @@ public final class HazardScanner {
 		return true;
 	}
 
+	/** Deeper-than-this floor drop under an escape ray is a fall hazard (spec 3B item 5). */
+	public static final int ESCAPE_MAX_DROP = 3;
+
+	/**
+	 * Escape-ray check (spec 3B item 5): marches in 0.5-block steps up to
+	 * {@link CombatTactics#ESCAPE_RAY_LENGTH} blocks along {@code dir} and
+	 * returns the clearance — the distance to the first buffered hazard
+	 * block (lava, fire, cactus, ...) at feet or head height, or to the
+	 * first column whose floor sits more than {@value #ESCAPE_MAX_DROP}
+	 * blocks below the ray height (cliffs and voids). Returns the full ray
+	 * length when the whole direction stays safe. Directions leading into
+	 * lava/fire or off a >3-block drop must be strictly rejected by the
+	 * combat breakout scoring.
+	 */
+	public static double escapeRayClearance(Level level, Vec3 from, Vec3 dir) {
+		double horizontal = Math.hypot(dir.x, dir.z);
+		if (horizontal < 1.0E-4) {
+			return 0.0;
+		}
+		double unitX = dir.x / horizontal;
+		double unitZ = dir.z / horizontal;
+		int originY = (int) Math.floor(from.y);
+		for (double step = 1.0; step <= CombatTactics.ESCAPE_RAY_LENGTH + 1.0E-9; step += 0.5) {
+			int x = (int) Math.floor(from.x + unitX * step);
+			int z = (int) Math.floor(from.z + unitZ * step);
+			BlockPos feet = new BlockPos(x, originY, z);
+			BlockState state = level.getBlockState(feet);
+			BlockState head = level.getBlockState(feet.above());
+			if (isBufferedHazardBlock(state) || isBufferedHazardBlock(head)) {
+				return step - 0.5;
+			}
+			if (!hasEscapeFloor(level, feet, originY)) {
+				return step - 0.5;
+			}
+		}
+		return CombatTactics.ESCAPE_RAY_LENGTH;
+	}
+
+	/** True when a floor exists within {@link #ESCAPE_MAX_DROP} below the ray height. */
+	private static boolean hasEscapeFloor(Level level, BlockPos feet, int originY) {
+		for (int y = feet.getY(); y >= originY - ESCAPE_MAX_DROP; y--) {
+			BlockPos pos = new BlockPos(feet.getX(), y, feet.getZ());
+			BlockState state = level.getBlockState(pos);
+			if (!state.isAir() && !state.getCollisionShape(level, pos).isEmpty()) {
+				return originY - y <= ESCAPE_MAX_DROP;
+			}
+		}
+		return false;
+	}
+
 	/**
 	 * Picks the direction (unit XZ vector out of 8 compass points) with the lowest
 	 * hazard score around a candidate two-and-a-half blocks away from
 	 * {@code origin}, preferring directions that lead away from {@code awayFrom}.
 	 */
+
 	public static Vec3 safestEscapeDir(Level level, BlockPos origin, Vec3 awayFrom) {
 		double ax = awayFrom.x;
 		double az = awayFrom.z;

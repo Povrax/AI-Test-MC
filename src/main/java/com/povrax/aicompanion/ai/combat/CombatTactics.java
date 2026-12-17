@@ -1,6 +1,7 @@
 package com.povrax.aicompanion.ai.combat;
 
 import java.util.List;
+import java.util.function.ToDoubleFunction;
 
 import net.minecraft.world.phys.Vec3;
 
@@ -30,6 +31,20 @@ public final class CombatTactics {
 	public static final double DODGE_SPEED = 0.55;
 	/** Range in which hostiles count as a crowd for centroid kiting (spec item 9). */
 	public static final double CROWD_RADIUS = 4.5;
+	/** Closest-hostile intercept radius (spec 3B item 4): 4.5 blocks. */
+	public static final double NEAREST_HOSTILE_RADIUS = 4.5;
+	/** Standard-mob kite ring (spec 3B item 4): vanilla-pace targets (0.23–0.25). */
+	public static final double KITE_RING_STANDARD = 3.8;
+	/** Fast / baby / leap-mob kite ring (spec 3B item 4): expanded to 5.0. */
+	public static final double KITE_RING_FAST = 5.0;
+	/** Movement speed at or above which a target counts as fast (spec: 0.28). */
+	public static final double FAST_TARGET_SPEED = 0.28;
+	/** Escape rays must clear this many blocks (spec 3B item 5): 3.5. */
+	public static final double ESCAPE_RAY_LENGTH = 3.5;
+	/** Health ratio below which the PvP healing retreat starts (spec 3B item 6): 50%. */
+	public static final double HEAL_HEALTH_RATIO = 0.50;
+	/** Sprint-retreat distance while healing (spec 3B item 6): 6.5 blocks. */
+	public static final double HEAL_RETREAT_DISTANCE = 6.5;
 
 	/** Tactical mode for the current tick. */
 	public enum Mode {
@@ -144,5 +159,54 @@ public final class CombatTactics {
 			return selfPos;
 		}
 		return selfPos.add(away.normalize().scale(distance));
+	}
+
+	/**
+	 * Kite ring for a target with this movement speed / baby flag
+	 * (spec 3B item 4): standard vanilla-pace mobs (0.23–0.25) hold
+	 * {@value #KITE_RING_STANDARD} blocks; fast or baby mobs (speed >=
+	 * {@value #FAST_TARGET_SPEED}, e.g. baby zombies 0.345, angry zombified
+	 * piglins 0.28, spiders 0.30, vindicators 0.35) force the expanded
+	 * {@value #KITE_RING_FAST}-block ring.
+	 */
+	public static double kiteRingDistance(double movementSpeed, boolean baby) {
+		return baby || movementSpeed >= FAST_TARGET_SPEED ? KITE_RING_FAST : KITE_RING_STANDARD;
+	}
+
+	/**
+	 * Widest safe escape direction (spec 3B item 5): rotates around
+	 * {@code away} and returns the candidate whose 3.5-block ray has the
+	 * greatest clearance (ties keep the straight-back candidate first);
+	 * {@link Vec3#ZERO} when EVERY candidate ray hits lava/fire or a
+	 * drop deeper than 3 blocks within the ray length.
+	 *
+	 * @param clearance per-direction ray clearance in blocks (0..3.5+)
+	 */
+	public static Vec3 widestEscapeAngle(Vec3 away, double[] angles, ToDoubleFunction<Vec3> clearance) {
+		Vec3 best = Vec3.ZERO;
+		double bestClearance = -1.0;
+		for (double angle : angles) {
+			Vec3 dir = rotateY(away, angle);
+			double blocks = clearance.applyAsDouble(dir);
+			if (blocks >= ESCAPE_RAY_LENGTH && blocks > bestClearance) {
+				bestClearance = blocks;
+				best = dir;
+			}
+		}
+		return best;
+	}
+
+	/**
+	 * Can the companion out-run a creeper blast before the fuse pops?
+	 * (spec 3B item 6): sprint speed 0.28 blocks/tick over the remaining
+	 * fuse — normalized swell climbs 1/tick over ~28 ticks — must carry it
+	 * from {@code distance} to at least 4.0 blocks (a 3-block blast plus
+	 * one block of margin). False means "escape cannot clear the blast":
+	 * raise the shield instead.
+	 */
+	public static boolean blastEscapeClears(double distance, double swell) {
+		double remainingFuseTicks = Math.max(0.0, (1.0 - swell) * 28.0);
+		double reachable = distance + 0.28 * remainingFuseTicks;
+		return reachable >= 4.0;
 	}
 }
