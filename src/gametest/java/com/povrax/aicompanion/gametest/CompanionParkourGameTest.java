@@ -6,6 +6,7 @@ import com.povrax.aicompanion.ai.combat.CompanionCombatGoal;
 import com.povrax.aicompanion.ai.cookie.TestCookie;
 import com.povrax.aicompanion.ai.follow.CompanionFollowGoal;
 import com.povrax.aicompanion.ai.follow.CompanionTemptGoal;
+import com.povrax.aicompanion.ai.locomotion.CompanionLocomotion;
 import com.povrax.aicompanion.ai.locomotion.CompanionSpeeds;
 import com.povrax.aicompanion.ai.locomotion.HazardScanner;
 import com.povrax.aicompanion.ai.locomotion.ParkourPlanner;
@@ -21,6 +22,7 @@ import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
@@ -562,6 +564,257 @@ public final class CompanionParkourGameTest {
 				Component.literal("active guardrail push must trigger only at0.65 contact range"));
 		helper.assertTrue(CompanionTemptGoal.DETECT_RANGE == 28.0,
 				Component.literal("hand-held food tempt range must be28 blocks"));
+		helper.succeed();
+	}
+
+	// ------------------------------------------------------------------
+	// F8 review round: fetch NPE, fake gap hops, corridor corners,
+	// westbound 3-block gaps, powder snow
+	// ------------------------------------------------------------------
+
+	@GameTest(maxTicks = 60)
+	public void cookieFetchGoalNeverThrowsWithoutTracker(GameTestHelper helper) {
+		// Goals are constructed from the Mob constructor via registerGoals(),
+		// which runs BEFORE the entity's debugTracker field initializes — a
+		// tracker captured in the goal constructor stayed null and every
+		// record threw an NPE that froze the companion while fetching.
+		clearArea(helper, 0, 7, 0, 7);
+		for (int x = 0; x <= 7; x++) {
+			for (int z = 0; z <= 7; z++) {
+				helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+			}
+		}
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, new BlockPos(1, 1, 4));
+		ItemEntity cookie = helper.spawn(EntityTypes.ITEM, new BlockPos(4, 1, 4));
+		cookie.setItem(TestCookie.create());
+
+		helper.runAfterDelay(40, () -> {
+			helper.assertTrue(companion.getDebugTracker().getErrorCount() == 0,
+					Component.literal("cookie goals must run without NPEs, last error: "
+							+ companion.getDebugTracker().getLastError()));
+			helper.assertTrue(companion.getDebugTracker().tailText(50).contains("chasing test cookie"),
+					Component.literal("fetch goal should chase the tagged test cookie, tail: "
+							+ companion.getDebugTracker().tailText(50)));
+			helper.succeed();
+		});
+	}
+
+	@GameTest(maxTicks = 60)
+	public void plainCookieIsIgnoredByFetchGoal(GameTestHelper helper) {
+		// The fetch goal reacts ONLY to the custom-tagged test cookie — a
+		// plain cookie lying on the ground must never start a chase.
+		clearArea(helper, 0, 7, 0, 7);
+		for (int x = 0; x <= 7; x++) {
+			for (int z = 0; z <= 7; z++) {
+				helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+			}
+		}
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, new BlockPos(1, 1, 4));
+		ItemEntity plain = helper.spawn(EntityTypes.ITEM, new BlockPos(4, 1, 4));
+		plain.setItem(new ItemStack(Items.COOKIE));
+
+		helper.runAfterDelay(30, () -> {
+			helper.assertTrue(TestCookie.findNearby(helper.getLevel(), companion.blockPosition(), 32) == null,
+					Component.literal("a plain cookie must never be found by the finder"));
+			helper.assertTrue(!companion.getDebugTracker().tailText(50).contains("chasing test cookie"),
+					Component.literal("fetch goal must not chase plain cookies, tail: "
+							+ companion.getDebugTracker().tailText(50)));
+			helper.assertTrue(companion.getDebugTracker().getErrorCount() == 0,
+					Component.literal("no goal may throw, last error: "
+							+ companion.getDebugTracker().getLastError()));
+			helper.succeed();
+		});
+	}
+
+	@GameTest(maxTicks = 60)
+	public void flatSlopeAndSeamScansNeverHop(GameTestHelper helper) {
+		// Four lanes over a cleared floor: flat stone (z=1), a dirt-path seam
+		// (z=3), a gentle down-slope (z=5) and a bottom-slab seam (z=6).
+		// None of these may ever read as a parkour hop — the old block-Y
+		// model misread sub-full floor tops (path 0.9375, slab 0.5) as +1
+		// steps and fired a "gap jump (0 blocks)" on flat ground.
+		clearArea(helper, 0, 6, 1, 6);
+		for (int x = 0; x <= 5; x++) {
+			helper.setBlock(new BlockPos(x, 0, 1), Blocks.STONE);
+			helper.setBlock(new BlockPos(x, -1, 3), Blocks.STONE);
+			helper.setBlock(new BlockPos(x, 0, 6), Blocks.STONE);
+		}
+		helper.setBlock(new BlockPos(0, 0, 3), Blocks.STONE);
+		helper.setBlock(new BlockPos(1, 0, 3), Blocks.DIRT_PATH);
+		for (int x = 2; x <= 5; x++) {
+			helper.setBlock(new BlockPos(x, 0, 3), Blocks.STONE);
+		}
+		for (int x = 0; x <= 1; x++) {
+			helper.setBlock(new BlockPos(x, 1, 5), Blocks.STONE);
+		}
+		for (int x = 2; x <= 5; x++) {
+			helper.setBlock(new BlockPos(x, 0, 5), Blocks.STONE);
+		}
+		helper.setBlock(new BlockPos(1, 1, 6), Blocks.STONE_SLAB);
+
+		Level level = helper.getLevel();
+
+		HazardScanner.GapResult flat = HazardScanner.scanGap(level,
+				helper.absolutePos(new BlockPos(1, 1, 1)), new Vec3(1.0, 0.0, 0.0));
+		helper.assertTrue(!flat.jump(),
+				Component.literal("flat ground must never hop, got " + flat));
+
+		// Standing ON the path block (feet block IS solid there) — the exact
+		// case the old feetY-1 model misread as a +1 step.
+		HazardScanner.GapResult onPath = HazardScanner.scanGap(level,
+				helper.absolutePos(new BlockPos(1, 0, 3)), new Vec3(1.0, 0.0, 0.0));
+		helper.assertTrue(!onPath.jump(),
+				Component.literal("a dirt-path seam must never hop, got " + onPath));
+
+		HazardScanner.GapResult ontoPath = HazardScanner.scanGap(level,
+				helper.absolutePos(new BlockPos(0, 1, 3)), new Vec3(1.0, 0.0, 0.0));
+		helper.assertTrue(!ontoPath.jump(),
+				Component.literal("approaching a path from full stone must never hop, got " + ontoPath));
+
+		HazardScanner.GapResult downSlope = HazardScanner.scanGap(level,
+				helper.absolutePos(new BlockPos(1, 2, 5)), new Vec3(1.0, 0.0, 0.0));
+		helper.assertTrue(!downSlope.jump(),
+				Component.literal("walking down a one-block slope must never hop, got " + downSlope));
+
+		HazardScanner.GapResult offSlab = HazardScanner.scanGap(level,
+				helper.absolutePos(new BlockPos(1, 1, 6)), new Vec3(1.0, 0.0, 0.0));
+		helper.assertTrue(!offSlab.jump(),
+				Component.literal("stepping off a slab must never hop, got " + offSlab));
+
+		HazardScanner.GapResult ontoSlab = HazardScanner.scanGap(level,
+				helper.absolutePos(new BlockPos(0, 1, 6)), new Vec3(1.0, 0.0, 0.0));
+		helper.assertTrue(!ontoSlab.jump(),
+				Component.literal("stepping onto a slab (rise 0.5) must never hop, got " + ontoSlab));
+
+		// A genuine +1 ledge still hops — and reports as a step-up, not a gap.
+		HazardScanner.GapResult upSlope = HazardScanner.scanGap(level,
+				helper.absolutePos(new BlockPos(2, 1, 5)), new Vec3(-1.0, 0.0, 0.0));
+		helper.assertTrue(upSlope.jump() && upSlope.isStepUp(),
+				Component.literal("a genuine +1 ledge must still hop as a step-up, got " + upSlope));
+
+		// The landing brake belongs to real gap jumps only.
+		helper.assertTrue(!CompanionLocomotion.landingBrakeApplies(0),
+				Component.literal("a0-block step-up hop must never brake on landing"));
+		helper.assertTrue(CompanionLocomotion.landingBrakeApplies(1)
+						&& CompanionLocomotion.landingBrakeApplies(3),
+				Component.literal("real gaps of1-3 blocks keep the landing brake"));
+		helper.succeed();
+	}
+
+	@GameTest(maxTicks = 60)
+	public void corridorGuardrailNeverFightsVelocity(GameTestHelper helper) {
+		// One-block stone lane at z=4 between lava walls (z=3, z=5).
+		clearArea(helper, 0, 5, 2, 6);
+		for (int x = 0; x <= 5; x++) {
+			helper.setBlock(new BlockPos(x, 0, 4), Blocks.STONE);
+			helper.setBlock(new BlockPos(x, 0, 3), Blocks.LAVA);
+			helper.setBlock(new BlockPos(x, 1, 3), Blocks.LAVA);
+			helper.setBlock(new BlockPos(x, 0, 5), Blocks.LAVA);
+			helper.setBlock(new BlockPos(x, 1, 5), Blocks.LAVA);
+		}
+		BlockPos feet = helper.absolutePos(new BlockPos(2, 1, 4));
+
+		// Off-centre in both axes: the raw nudge has forward and lateral parts.
+		Vec3 nudge = HazardScanner.corridorCenterNudge(helper.getLevel(),
+				feet.getX() + 0.3, feet.getZ() + 0.7, feet);
+		helper.assertTrue(nudge.lengthSqr() > 1.0E-8,
+				Component.literal("expected a centre nudge while off-centre, got " + nudge));
+
+		// Moving along the corridor (+X): alignment keeps ONLY its lateral
+		// part — no thrust along the direction of travel (that forward
+		// component is what drove the companion into corner lava on turns).
+		Vec3 alongX = HazardScanner.perpToVelocity(nudge, 1.0, 0.0);
+		helper.assertTrue(Math.abs(alongX.x) < 1.0E-9,
+				Component.literal("centre alignment must not push along +X, got " + alongX));
+		helper.assertTrue(Math.abs(alongX.z) > 1.0E-9
+						&& Math.signum(alongX.z) == Math.signum(nudge.z),
+				Component.literal("the lateral correction must survive unchanged, got " + alongX));
+
+		// Diagonal velocity: the applied nudge must be perpendicular to it.
+		Vec3 diagonal = HazardScanner.perpToVelocity(nudge, 1.0, 0.5);
+		double alongTravel = diagonal.x * 1.0 + diagonal.z * 0.5;
+		helper.assertTrue(Math.abs(alongTravel) < 1.0E-9,
+				Component.literal("diagonal alignment must be perpendicular to travel, got " + diagonal));
+
+		// Standing still keeps the full nudge so alignment can start motion.
+		Vec3 idle = HazardScanner.perpToVelocity(nudge, 0.0, 0.0);
+		helper.assertTrue(idle.equals(nudge),
+				Component.literal("a stationary companion must keep the full nudge, got " + idle));
+
+		// Inside the corridor the contact push is suppressed entirely —
+		// falling through to it on turns used to fight the centreline nudge.
+		helper.assertTrue(HazardScanner.hazardRepulsion(helper.getLevel(), feet).lengthSqr() < 1.0E-8,
+				Component.literal("no contact push may fire inside a hazard corridor"));
+		helper.succeed();
+	}
+
+	@GameTest(maxTicks = 60)
+	public void diagonalLavaCornerPushesAway(GameTestHelper helper) {
+		// Corner contact: standing diagonally adjacent to a lava block puts
+		// the contact point 0.707 blocks away by hypotenuse — outside the
+		// 0.65 range. The push must use Chebyshev distance so corner clipping
+		// into lava still gets shoved away.
+		clearArea(helper, 0, 5, 0, 5);
+		for (int x = 0; x <= 4; x++) {
+			for (int z = 0; z <= 4; z++) {
+				helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+			}
+		}
+		helper.setBlock(new BlockPos(5, 0, 5), Blocks.LAVA);
+		helper.setBlock(new BlockPos(5, 1, 5), Blocks.LAVA);
+
+		BlockPos feet = helper.absolutePos(new BlockPos(4, 1, 4));
+		Vec3 push = HazardScanner.hazardRepulsion(helper.getLevel(), feet);
+		helper.assertTrue(push.x < -1.0E-8 && push.z < -1.0E-8,
+				Component.literal("diagonally adjacent lava must push away in both axes, got " + push));
+		helper.succeed();
+	}
+
+	@GameTest(maxTicks = 60)
+	public void threeBlockGapScansAndPlansWestbound(GameTestHelper helper) {
+		// Two islands: west x=0..1, east x=5..6 (stone y=0, z=2..5) with a
+		// three-block void between them. The gap lies WEST of the start, so
+		// both the scanner heading and the planner offsets are negative — the
+		// old planner only generated +X/+Z jump edges and reported
+		// "no path to owner" for exactly this layout.
+		clearArea(helper, 0, 7, 0, 7);
+		for (int z = 2; z <= 5; z++) {
+			for (int x = 0; x <= 1; x++) {
+				helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+			}
+			for (int x = 5; x <= 6; x++) {
+				helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+			}
+		}
+
+		BlockPos feet = helper.absolutePos(new BlockPos(5, 1, 4));
+		HazardScanner.GapResult gap = HazardScanner.scanGap(helper.getLevel(), feet, new Vec3(-1.0, 0.0, 0.0));
+		helper.assertTrue(gap.jump(),
+				Component.literal("a three-block gap to the west must be detected, got " + gap));
+		helper.assertTrue(gap.gapLength() == 3,
+				Component.literal("the gap must span three void columns, got " + gap.gapLength()));
+
+		BlockPos start = helper.absolutePos(new BlockPos(5, 1, 4));
+		BlockPos goal = helper.absolutePos(new BlockPos(0, 1, 4));
+		List<ParkourPlanner.Step> steps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
+		helper.assertTrue(steps != null && !steps.isEmpty(),
+				Component.literal("a westbound route across the gap must exist"));
+		int jumps = 0;
+		for (ParkourPlanner.Step step : steps) {
+			if (step.jump()) {
+				jumps++;
+			}
+		}
+		helper.assertTrue(jumps >= 1,
+				Component.literal("the westbound route must contain a jump edge, got " + jumps));
+		helper.assertTrue(steps.get(steps.size() - 1).pos().equals(goal),
+				Component.literal("final step should be the goal, got "
+						+ steps.get(steps.size() - 1).pos()));
+
+		// Launch speed accounts for the0.91 air drag and must clear3 blocks.
+		helper.assertTrue(CompanionLocomotion.JUMP_FORWARD_SPEED == 0.40,
+				Component.literal("launch speed must be0.40, got "
+						+ CompanionLocomotion.JUMP_FORWARD_SPEED));
 		helper.succeed();
 	}
 }

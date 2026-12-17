@@ -10,6 +10,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.Vec3;
 
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
@@ -174,6 +175,28 @@ public final class CompanionMechanicsGameTest {
 		String json = tracker.buildJson(companion);
 		helper.assertTrue(json.contains("\"decisions\"") && json.contains("unique decision 79"),
 				Component.literal("json dump should contain the decision history"));
+		helper.succeed();
+	}
+
+	@GameTest(maxTicks = 60)
+	public void powderSnowIsBufferedAndRepelled(GameTestHelper helper) {
+		// Powder snow must join the BUFFERED hazard set: only then do the
+		// guardrail push, the1.2-block pathing buffer and corridor detection
+		// keep the companion out of it (before, it classified as a hazard
+		// for scoring but nothing physically avoided it — the companion sank).
+		helper.setBlock(new BlockPos(6, 1, 4), Blocks.POWDER_SNOW);
+		BlockState powder = helper.getBlockState(new BlockPos(6, 1, 4));
+		helper.assertTrue(HazardScanner.isHazardBlock(powder),
+				Component.literal("powder snow should classify as a hazard"));
+		helper.assertTrue(HazardScanner.isBufferedHazardBlock(powder),
+				Component.literal("powder snow must be buffered so movement avoids it"));
+
+		BlockPos beside = helper.absolutePos(new BlockPos(5, 1, 4));
+		helper.assertTrue(HazardScanner.isWithinHazardBuffer(helper.getLevel(), beside),
+				Component.literal("standing one block from powder snow must be inside the buffer"));
+		Vec3 push = HazardScanner.hazardRepulsion(helper.getLevel(), beside);
+		helper.assertTrue(push.x < -1.0E-8,
+				Component.literal("the guardrail must push away from powder snow, got " + push));
 		helper.succeed();
 	}
 }
