@@ -10,6 +10,9 @@ import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
 
+import it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2DoubleOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
@@ -158,13 +161,13 @@ public final class ParkourPlanner {
 	 */
 	private static final class Scratch {
 		/** column + scan-start Y -> floorY, or -1 for void/hazard columns. */
-		final Map<Long, Integer> floors = new HashMap<>();
-		/** position -> floor top (y + shape height), NaN for voids. */
-		final Map<Long, Double> tops = new HashMap<>();
+		final Long2IntOpenHashMap floors = new Long2IntOpenHashMap();
+		/** position -> floor top (y + shape height). */
+		final Long2DoubleOpenHashMap tops = new Long2DoubleOpenHashMap();
 		/** standing node -> walkable flag. */
-		final Map<Long, Boolean> walkable = new HashMap<>();
+		final Long2BooleanOpenHashMap walkable = new Long2BooleanOpenHashMap();
 		/** cell -> isBufferedHazardBlock, filled lazily across expansions. */
-		final Map<Long, Boolean> hazardCell = new HashMap<>();
+		final Long2BooleanOpenHashMap hazardCell = new Long2BooleanOpenHashMap();
 	}
 
 	private static List<Edge> edges(Level level, BlockPos from, BlockPos goal, int radius, Scratch scratch) {
@@ -225,14 +228,17 @@ public final class ParkourPlanner {
 					// Adjacent columns that are flat or lower are walk edges.
 					continue;
 				}
+				// Cheap bounds/walkability first; the floorless-rectangle
+				// scan only runs for landings that matter. Reordering the
+				// conjunction keeps the exact same edge set.
+				if (!inBounds(landing, goal, radius) || !cachedWalkable(level, landing, scratch)) {
+					continue;
+				}
 				// Only real jumps need a floorless rectangle: an adjacent
 				// (span 1) +1 step-up hops in place — diagonal neighbours
 				// around a roof or spiral staircase normally have floors in
 				// the corner cells, which must not veto the edge.
 				if (span >= 2 && !rectangleIsFloorless(level, from, offsetX, offsetZ, scratch)) {
-					continue;
-				}
-				if (!inBounds(landing, goal, radius) || !cachedWalkable(level, landing, scratch)) {
 					continue;
 				}
 				landings.add(landing);
@@ -276,13 +282,11 @@ public final class ParkourPlanner {
 				for (int z = minZ; z <= maxZ; z++) {
 					for (int y = minY; y <= maxY; y++) {
 						long key = new BlockPos(x, y, z).asLong();
-						Boolean hazard = scratch.hazardCell.get(key);
-						if (hazard == null) {
-							hazard = HazardScanner.isBufferedHazardBlock(
-									level.getBlockState(new BlockPos(x, y, z)));
-							scratch.hazardCell.put(key, hazard);
+						if (!scratch.hazardCell.containsKey(key)) {
+							scratch.hazardCell.put(key, HazardScanner.isBufferedHazardBlock(
+									level.getBlockState(new BlockPos(x, y, z))));
 						}
-						if (hazard) {
+						if (scratch.hazardCell.get(key)) {
 							hazards.add(new long[] {x, z});
 						}
 					}
@@ -330,42 +334,39 @@ public final class ParkourPlanner {
 	}
 
 	private static Double cachedFloorTop(Level level, BlockPos from, Scratch scratch) {
-		Double cached = scratch.tops.get(from.asLong());
-		if (cached == null) {
+		long key = from.asLong();
+		if (!scratch.tops.containsKey(key)) {
 			Double top = HazardScanner.floorTop(level, from, from.getY());
-			cached = top == null ? Double.NaN : top;
-			scratch.tops.put(from.asLong(), cached);
+			scratch.tops.put(key, top == null ? Double.NaN : top);
 		}
-		return cached.isNaN() ? null : cached;
+		double cached = scratch.tops.get(key);
+		return Double.isNaN(cached) ? null : cached;
 	}
 
 	private static double cachedFloorTopAt(Level level, BlockPos floorPos, Scratch scratch) {
-		Double cached = scratch.tops.get(floorPos.asLong());
-		if (cached == null) {
-			cached = HazardScanner.floorTopAt(level, floorPos);
-			scratch.tops.put(floorPos.asLong(), cached);
+		long key = floorPos.asLong();
+		if (!scratch.tops.containsKey(key)) {
+			scratch.tops.put(key, HazardScanner.floorTopAt(level, floorPos));
 		}
-		return cached;
+		return scratch.tops.get(key);
 	}
 
 	private static Integer cachedSafeFloor(Level level, BlockPos column, int feetY, Scratch scratch) {
 		long key = new BlockPos(column.getX(), feetY, column.getZ()).asLong();
-		Integer cached = scratch.floors.get(key);
-		if (cached == null) {
+		if (!scratch.floors.containsKey(key)) {
 			Integer floor = findSafeFloor(level, column, feetY);
-			cached = floor == null ? -1 : floor;
-			scratch.floors.put(key, cached);
+			scratch.floors.put(key, floor == null ? -1 : floor);
 		}
+		int cached = scratch.floors.get(key);
 		return cached == -1 ? null : cached;
 	}
 
 	private static boolean cachedWalkable(Level level, BlockPos node, Scratch scratch) {
-		Boolean cached = scratch.walkable.get(node.asLong());
-		if (cached == null) {
-			cached = isWalkableNode(level, node);
-			scratch.walkable.put(node.asLong(), cached);
+		long key = node.asLong();
+		if (!scratch.walkable.containsKey(key)) {
+			scratch.walkable.put(key, isWalkableNode(level, node));
 		}
-		return cached;
+		return scratch.walkable.get(key);
 	}
 
 	/**
