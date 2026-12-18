@@ -6,9 +6,9 @@ import com.mojang.math.Axis;
 import net.minecraft.client.model.geom.ModelLayers;
 import net.minecraft.client.model.geom.ModelPart;
 import net.minecraft.client.model.object.projectile.ArrowModel;
-import net.minecraft.client.renderer.OverlayTexture;
+import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.client.renderer.SubmitNodeCollector;
-import net.minecraft.client.renderer.entity.RenderLayer;
+import net.minecraft.client.renderer.entity.layers.RenderLayer;
 import net.minecraft.client.renderer.entity.RenderLayerParent;
 import net.minecraft.client.renderer.entity.state.ArrowRenderState;
 import net.minecraft.client.renderer.entity.TippableArrowRenderer;
@@ -78,8 +78,8 @@ public class CompanionArrowLayer extends RenderLayer<CompanionRenderState, Compa
 		float horizontal = Mth.sqrt(dirX * dirX + dirZ * dirZ);
 		float yRot = (float) (Math.atan2(dirX, dirZ) * (180.0D / Math.PI));
 		float xRot = (float) (Math.atan2(dirY, horizontal) * (180.0D / Math.PI));
-		poseStack.mulPose(Axis.YP.rotationDegrees(yRot - 90.0F));
-		poseStack.mulPose(Axis.ZP.rotationDegrees(xRot));
+		poseStack.rotateDegrees(Axis.YP, yRot - 90.0F);
+		poseStack.rotateDegrees(Axis.ZP, xRot);
 		collector.submitModel(this.arrowModel, this.arrowState, poseStack,
 				TEXTURE, lightCoords, OverlayTexture.NO_OVERLAY, outlineColor);
 	}
