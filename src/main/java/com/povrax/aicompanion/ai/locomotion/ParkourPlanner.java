@@ -240,19 +240,53 @@ public final class ParkourPlanner {
 			}
 		}
 
-		// Pass 2 — one union scan of every hazard-buffer cell any candidate
-		// standing spot could care about (its own 5x5x3 box), cached at the
-		// cell level across the whole plan; the exact clearance test then
-		// runs only against the cells that really are buffered hazards.
-		// Identical semantics to HazardScanner.isWithinHazardBuffer.
+		// Pass 2 — scan the bounding rectangle of every candidate spot's
+		// 5x5x3 buffer box exactly once (cell-level cache across the plan),
+		// then run the exact clearance test only against cells that really
+		// are buffered hazards. The rectangle may contain cells outside any
+		// single box, but the distance test ignores those, so semantics are
+		// identical to HazardScanner.isWithinHazardBuffer — and a plain
+		// rectangular scan needs no per-cell dedup bookkeeping.
 		List<long[]> hazards = new ArrayList<>();
 		if (!walkNodes.isEmpty() || !landings.isEmpty()) {
-			HashSet<Long> seen = new HashSet<>();
+			int minX = Integer.MAX_VALUE;
+			int maxX = Integer.MIN_VALUE;
+			int minY = Integer.MAX_VALUE;
+			int maxY = Integer.MIN_VALUE;
+			int minZ = Integer.MAX_VALUE;
+			int maxZ = Integer.MIN_VALUE;
 			for (int i = 0; i < walkNodes.size(); i++) {
-				collectHazardCells(level, walkNodes.get(i), seen, scratch, hazards);
+				BlockPos spot = walkNodes.get(i);
+				minX = Math.min(minX, spot.getX() - 2);
+				maxX = Math.max(maxX, spot.getX() + 2);
+				minY = Math.min(minY, spot.getY() - 1);
+				maxY = Math.max(maxY, spot.getY() + 1);
+				minZ = Math.min(minZ, spot.getZ() - 2);
+				maxZ = Math.max(maxZ, spot.getZ() + 2);
 			}
 			for (BlockPos landing : landings) {
-				collectHazardCells(level, landing, seen, scratch, hazards);
+				minX = Math.min(minX, landing.getX() - 2);
+				maxX = Math.max(maxX, landing.getX() + 2);
+				minY = Math.min(minY, landing.getY() - 1);
+				maxY = Math.max(maxY, landing.getY() + 1);
+				minZ = Math.min(minZ, landing.getZ() - 2);
+				maxZ = Math.max(maxZ, landing.getZ() + 2);
+			}
+			for (int x = minX; x <= maxX; x++) {
+				for (int z = minZ; z <= maxZ; z++) {
+					for (int y = minY; y <= maxY; y++) {
+						long key = new BlockPos(x, y, z).asLong();
+						Boolean hazard = scratch.hazardCell.get(key);
+						if (hazard == null) {
+							hazard = HazardScanner.isBufferedHazardBlock(
+									level.getBlockState(new BlockPos(x, y, z)));
+							scratch.hazardCell.put(key, hazard);
+						}
+						if (hazard) {
+							hazards.add(new long[] {x, z});
+						}
+					}
+				}
 			}
 		}
 		for (int i = 0; i < walkNodes.size(); i++) {
@@ -272,34 +306,6 @@ public final class ParkourPlanner {
 			result.add(new Edge(landing, jumpCosts.get(i), true));
 		}
 		return result;
-	}
-
-	/**
-	 * Fill {@code hazards} with every buffered-hazard cell inside the
-	 * 5x5x3 box around {@code spot} that is not already recorded, reading
-	 * each unique cell at most once for the whole plan.
-	 */
-	private static void collectHazardCells(Level level, BlockPos spot, HashSet<Long> seen,
-			Scratch scratch, List<long[]> hazards) {
-		for (int dx = -2; dx <= 2; dx++) {
-			for (int dz = -2; dz <= 2; dz++) {
-				for (int dy = -1; dy <= 1; dy++) {
-					BlockPos cell = spot.offset(dx, dy, dz);
-					long key = cell.asLong();
-					if (!seen.add(key)) {
-						continue;
-					}
-					Boolean hazard = scratch.hazardCell.get(key);
-					if (hazard == null) {
-						hazard = HazardScanner.isBufferedHazardBlock(level.getBlockState(cell));
-						scratch.hazardCell.put(key, hazard);
-					}
-					if (hazard) {
-						hazards.add(new long[] {cell.getX(), cell.getZ()});
-					}
-				}
-			}
-		}
 	}
 
 	/**
