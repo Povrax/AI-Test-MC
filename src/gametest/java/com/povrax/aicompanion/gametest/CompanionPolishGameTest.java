@@ -207,10 +207,12 @@ public class CompanionPolishGameTest {
 		// goal (and with it the shield pass) does not exist yet on t3 —
 		// arm the volley once the fight is live.
 		helper.runAfterDelay(25, () -> {
-			AbstractArrow arrow = helper.spawn(EntityTypes.ARROW, new BlockPos(6, 2, 4));
-			// A slow inbound shot: a full-power arrow crosses the gap
-			// inside two ticks and is gone before the shield pass runs,
-			// and x=7 would spawn it inside the zombie's hitbox.
+			AbstractArrow arrow = helper.spawn(EntityTypes.ARROW, new BlockPos(4, 2, 4));
+			// A slow inbound shot launched two blocks in front of where
+			// the companion is actually standing: a full-power arrow
+			// crosses the gap inside two ticks and is gone before the
+			// shield pass runs, x=7 sits inside the zombie's hitbox, and
+			// a shot from too far out never enters the incoming scan.
 			arrow.setDeltaMovement(-0.5D, 0.0D, 0.0D);
 		});
 
