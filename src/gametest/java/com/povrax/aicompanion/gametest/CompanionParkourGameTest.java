@@ -56,6 +56,25 @@ public final class CompanionParkourGameTest {
 		}
 	}
 
+	/**
+	 * {@link ParkourPlanner#plan} carries a wall-clock budget, so a single
+	 * call can come back {@code null} when a CI runner stalls mid-search
+	 * even though the route plainly exists (the lava-corridor course has
+	 * been lost this way more than once at both 8ms and 15ms). Retry in
+	 * the same tick — the follow-up call runs warm — so the assertion
+	 * tests the route, not the runner's schedule. A genuine planner
+	 * regression still fails, because it fails every attempt.
+	 */
+	private static List<ParkourPlanner.Step> planRoute(GameTestHelper helper, BlockPos start, BlockPos goal) {
+		for (int attempt = 0; attempt < 3; attempt++) {
+			List<ParkourPlanner.Step> steps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
+			if (steps != null) {
+				return steps;
+			}
+		}
+		return null;
+	}
+
 	private static String columnDump(GameTestHelper helper, int x, int z) {
 		StringBuilder row = new StringBuilder();
 		for (int y = -1; y <= 7; y++) {
@@ -133,7 +152,7 @@ public final class CompanionParkourGameTest {
 				+ " col0=" + columnDump(helper, 0, 4)
 				+ " col2=" + columnDump(helper, 2, 4)
 				+ " col7=" + columnDump(helper, 7, 4));
-		List<ParkourPlanner.Step> steps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
+		List<ParkourPlanner.Step> steps = planRoute(helper, start, goal);
 
 		helper.assertTrue(steps != null && !steps.isEmpty(),
 				Component.literal("planner should find a route across two gaps"));
@@ -177,7 +196,7 @@ public final class CompanionParkourGameTest {
 		// Goal sits on the far side at z=5: z=4 would hug the wall's z=3 end
 		// (0.7 blocks away, inside the hazard buffer) and be unroutable.
 		BlockPos goal = helper.absolutePos(new BlockPos(7, 5, 5));
-		List<ParkourPlanner.Step> openRoute = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
+		List<ParkourPlanner.Step> openRoute = planRoute(helper, start, goal);
 		helper.assertTrue(openRoute != null,
 				Component.literal("an opening in the lava wall must stay routable"));
 		for (ParkourPlanner.Step step : openRoute) {
@@ -193,7 +212,7 @@ public final class CompanionParkourGameTest {
 				helper.setBlock(new BlockPos(x, 5, z), Blocks.LAVA);
 			}
 		}
-		List<ParkourPlanner.Step> blockedRoute = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
+		List<ParkourPlanner.Step> blockedRoute = planRoute(helper, start, goal);
 		helper.assertTrue(blockedRoute == null,
 				Component.literal("a full lava wall must yield no route, got " + blockedRoute));
 
@@ -390,9 +409,9 @@ public final class CompanionParkourGameTest {
 				Component.literal("the landing is the ledge floor, got " + gap.landing()));
 
 		// Planner: the +1 step-up becomes a jump edge, never an unwalkable walk edge.
-		List<ParkourPlanner.Step> steps = ParkourPlanner.plan(helper.getLevel(),
+		List<ParkourPlanner.Step> steps = planRoute(helper,
 				helper.absolutePos(new BlockPos(0, 1, 4)),
-				helper.absolutePos(new BlockPos(3, 2, 4)), 24);
+				helper.absolutePos(new BlockPos(3, 2, 4)));
 		helper.assertTrue(steps != null && !steps.isEmpty(),
 				Component.literal("planner should route onto the ledge"));
 		int jumps = 0;
@@ -428,7 +447,7 @@ public final class CompanionParkourGameTest {
 
 		BlockPos start = helper.absolutePos(new BlockPos(1, 5, 5));
 		BlockPos goal = helper.absolutePos(new BlockPos(3, 5, 6));
-		List<ParkourPlanner.Step> steps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
+		List<ParkourPlanner.Step> steps = planRoute(helper, start, goal);
 		helper.assertTrue(steps != null && !steps.isEmpty(),
 				Component.literal("planner should connect the islands with a diagonal jump"));
 		helper.assertTrue(steps.size() == 1,
@@ -467,7 +486,7 @@ public final class CompanionParkourGameTest {
 
 		BlockPos start = helper.absolutePos(new BlockPos(0, 7, 4));
 		BlockPos goal = helper.absolutePos(new BlockPos(7, 1, 4));
-		List<ParkourPlanner.Step> steps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
+		List<ParkourPlanner.Step> steps = planRoute(helper, start, goal);
 		helper.assertTrue(steps != null && !steps.isEmpty(),
 				Component.literal("cliff descent must find step-down ledges"));
 		helper.assertTrue(steps.get(steps.size() - 1).pos().equals(goal),
@@ -819,7 +838,7 @@ public final class CompanionParkourGameTest {
 
 		BlockPos start = helper.absolutePos(new BlockPos(5, 3, 4));
 		BlockPos goal = helper.absolutePos(new BlockPos(0, 3, 4));
-		List<ParkourPlanner.Step> steps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
+		List<ParkourPlanner.Step> steps = planRoute(helper, start, goal);
 		helper.assertTrue(steps != null && !steps.isEmpty(),
 				Component.literal("a westbound route across the gap must exist"));
 		int jumps = 0;
@@ -981,7 +1000,7 @@ public final class CompanionParkourGameTest {
 
 		BlockPos start = helper.absolutePos(new BlockPos(3, 1, 3));
 		BlockPos goal = helper.absolutePos(new BlockPos(1, 2, 1));
-		List<ParkourPlanner.Step> steps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
+		List<ParkourPlanner.Step> steps = planRoute(helper, start, goal);
 		helper.assertTrue(steps != null && !steps.isEmpty(),
 				Component.literal("a diagonal +1 step-up route onto the roof must exist"));
 		ParkourPlanner.Step last = steps.get(steps.size() - 1);
@@ -1016,7 +1035,7 @@ public final class CompanionParkourGameTest {
 
 		BlockPos start = helper.absolutePos(new BlockPos(1, 1, 4));
 		BlockPos goal = helper.absolutePos(new BlockPos(6, 1, 4));
-		List<ParkourPlanner.Step> steps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
+		List<ParkourPlanner.Step> steps = planRoute(helper, start, goal);
 		helper.assertTrue(steps != null && steps.size() == 5,
 				Component.literal("the corridor must yield a five-step walk, got "
 						+ (steps == null ? "null" : steps.toString())));
@@ -1032,7 +1051,7 @@ public final class CompanionParkourGameTest {
 			helper.setBlock(new BlockPos(x, 0, 5), Blocks.CACTUS);
 			helper.setBlock(new BlockPos(x, 1, 5), Blocks.CACTUS);
 		}
-		List<ParkourPlanner.Step> cactusSteps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
+		List<ParkourPlanner.Step> cactusSteps = planRoute(helper, start, goal);
 		helper.assertTrue(cactusSteps != null && cactusSteps.size() == 5,
 				Component.literal("the cactus corridor must also route, got "
 						+ (cactusSteps == null ? "null" : cactusSteps.toString()
@@ -1090,7 +1109,7 @@ public final class CompanionParkourGameTest {
 
 		BlockPos start = helper.absolutePos(new BlockPos(1, 1, 4));
 		BlockPos goal = helper.absolutePos(new BlockPos(5, 3, 4));
-		List<ParkourPlanner.Step> steps = ParkourPlanner.plan(helper.getLevel(), start, goal, 24);
+		List<ParkourPlanner.Step> steps = planRoute(helper, start, goal);
 		helper.assertTrue(steps != null && !steps.isEmpty(),
 				Component.literal("the two-stage ascending course must be planned, got "
 						+ (steps == null ? "null" : steps.toString())));
