@@ -203,18 +203,14 @@ public class CompanionPolishGameTest {
 		zombie.setNoAi(true);
 		companion.setTarget(zombie);
 
-		// canUse() is throttled to one check per 20 game ticks, so the
-		// goal (and with it the shield pass) does not exist yet on t3 —
-		// arm the volley once the fight is live.
-		helper.runAfterDelay(25, () -> {
-			AbstractArrow arrow = helper.spawn(EntityTypes.ARROW, new BlockPos(4, 2, 4));
-			// A slow inbound shot launched two blocks in front of where
-			// the companion is actually standing: a full-power arrow
-			// crosses the gap inside two ticks and is gone before the
-			// shield pass runs, x=7 sits inside the zombie's hitbox, and
-			// a shot from too far out never enters the incoming scan.
-			arrow.setDeltaMovement(-0.5D, 0.0D, 0.0D);
-		});
+		// A deliberately slow inbound volley: a full-power arrow crosses
+		// the whole structure inside two ticks, so it is already gone by
+		// the time canUse() (throttled to one check per 20 game ticks)
+		// has even let the combat goal start. Crawling in from x=6 it is
+		// still in the air — and inside the 10-tick urgent window — for
+		// the whole assertion period.
+		AbstractArrow arrow = helper.spawn(EntityTypes.ARROW, new BlockPos(6, 2, 4));
+		arrow.setDeltaMovement(-0.15D, 0.0D, 0.0D);
 
 		helper.runAfterDelay(30, () -> {
 			String tail = companion.getDebugTracker().tailText(400);
