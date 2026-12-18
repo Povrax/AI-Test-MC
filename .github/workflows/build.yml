@@ -50,7 +50,9 @@ jobs:
           name: libs
           path: build/libs/
       - name: run game tests
-        run: ./gradlew runGameTest --console=plain 2>&1 | tee gametest-output.txt
+        run: |
+          set -o pipefail
+          ./gradlew runGameTest --console=plain 2>&1 | tee gametest-output.txt
       - name: report game test output as a check-run
         if: failure() && hashFiles('gametest-output.txt') != ''
         env:

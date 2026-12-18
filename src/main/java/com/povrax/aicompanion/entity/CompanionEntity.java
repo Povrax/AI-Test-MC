@@ -1175,6 +1175,24 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		return stack.is(Items.GOLDEN_APPLE) || stack.is(Items.COOKIE);
 	}
 
+	/**
+	 * Phase 6 (spec 6 item 7a): vanilla {@code Mob#interact} runs
+	 * {@code checkAndHandleImportantInteractions} <b>before</b>
+	 * {@code mobInteract}, and that path spawns a glitched miniature
+	 * offspring when a spawn egg meets an existing mob of the same type.
+	 * Intercepting the egg in {@code mobInteract} is therefore too late —
+	 * the egg is consumed here, ahead of the parent implementation, so no
+	 * baby companion is ever cloned.
+	 */
+	@Override
+	public InteractionResult interact(Player player, InteractionHand hand, Vec3 location) {
+		if (player.getItemInHand(hand).getItem() instanceof SpawnEggItem) {
+			return this.level().isClientSide()
+					? InteractionResult.SUCCESS : InteractionResult.SUCCESS_SERVER;
+		}
+		return super.interact(player, hand, location);
+	}
+
 	@Override
 	public InteractionResult mobInteract(Player player, InteractionHand hand) {
 		ItemStack itemStack = player.getItemInHand(hand);

@@ -5,11 +5,15 @@ import com.povrax.aicompanion.ai.combat.CombatTactics;
 import com.povrax.aicompanion.ai.equipment.GearScoring;
 import com.povrax.aicompanion.entity.CompanionEntity;
 import com.povrax.aicompanion.registry.ModEntities;
+import com.povrax.aicompanion.registry.ModItems;
 
 import net.fabricmc.fabric.api.gametest.v1.GameTest;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.chat.Component;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -17,6 +21,8 @@ import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.zombie.Zombie;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.alchemy.PotionContents;
+import net.minecraft.world.item.alchemy.Potions;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.MaceItem;
 import net.minecraft.world.level.GameType;
@@ -347,6 +353,100 @@ public class CompanionPhase6GameTest {
 			helper.assertFalse(companion.isFallFlying(),
 					Component.literal("the glider must stow once the owner lands, tail:\n"
 							+ companion.getDebugTracker().tailText(300)));
+			helper.succeed();
+		});
+	}
+
+	// ------------------------------------------------------------------
+	// Spec 6 item 3: the crossbow charge
+	// ------------------------------------------------------------------
+
+	/** Spec 6 item 3: a crossbow must charge fully before it looses. */
+	@GameTest(maxTicks = 90)
+	public void crossbowChargesBeforeRelease(GameTestHelper helper) {
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, new BlockPos(2, 1, 4));
+		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(12, 1, 4));
+		zombie.setNoAi(true);
+		companion.setTarget(zombie);
+		companion.getInventory().setItem(CompanionEntity.SLOT_MAINHAND,
+				new ItemStack(Items.CROSSBOW));
+		companion.getInventory().setItem(0, new ItemStack(Items.ARROW, 16));
+
+		helper.runAfterDelay(15, () -> {
+			helper.assertTrue(companion.isUsingItem(),
+					Component.literal("the crossbow must still be charging at tick 15, tail:\n"
+							+ companion.getDebugTracker().tailText(200)));
+			helper.assertFalse(companion.getDebugTracker().tailText(200)
+							.contains("charged shot released"),
+					Component.literal("the crossbow must not loose before it is charged, got:\n"
+							+ companion.getDebugTracker().tailText(200)));
+		});
+		helper.runAfterDelay(50, () -> {
+			helper.assertTrue(companion.getDebugTracker().tailText(300)
+							.contains("charged shot released"),
+					Component.literal("the crossbow must release once charged, got:\n"
+							+ companion.getDebugTracker().tailText(300)));
+			helper.succeed();
+		});
+	}
+
+	// ------------------------------------------------------------------
+	// Spec 6 item 4: the offensive potion mortar (live)
+	// ------------------------------------------------------------------
+
+	/** Spec 6 item 4: a distant Harming splash is consumed and thrown. */
+	@GameTest(maxTicks = 60)
+	public void offensivePotionMortarConsumesTheStack(GameTestHelper helper) {
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
+		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(12, 1, 4));
+		zombie.setNoAi(true);
+		companion.setTarget(zombie);
+
+		ItemStack potion = new ItemStack(Items.SPLASH_POTION);
+		potion.set(DataComponents.POTION_CONTENTS, new PotionContents(Potions.HARMING));
+		companion.getInventory().setItem(0, potion);
+		helper.assertTrue(CompanionCombatGoal.isOffensivePotion(potion),
+				Component.literal("a splash of harming must classify as offensive"));
+
+		helper.runAfterDelay(30, () -> {
+			helper.assertTrue(companion.getInventory().getItem(0).isEmpty(),
+					Component.literal("the mortar must consume the potion, still holds "
+							+ companion.getInventory().getItem(0)));
+			helper.assertTrue(companion.getDebugTracker().tailText(300).contains("mortar"),
+					Component.literal("the mortar throw must be recorded, got:\n"
+							+ companion.getDebugTracker().tailText(300)));
+			helper.succeed();
+		});
+	}
+
+	// ------------------------------------------------------------------
+	// Spec 6 item 7a: spawn eggs never clone a companion
+	// ------------------------------------------------------------------
+
+	/** Spec 6 item 7a: a spawn egg on an existing companion spawns nothing. */
+	@GameTest(maxTicks = 30)
+	public void spawnEggOnCompanionNeverClones(GameTestHelper helper) {
+		CompanionEntity companion = helper.spawnWithNoFreeWill(ModEntities.COMPANION, SPAWN_POS);
+		Player player = helper.makeMockPlayer(GameType.SURVIVAL);
+		player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(ModItems.COMPANION_SPAWN_EGG));
+
+		AABB box = companion.getBoundingBox().inflate(6.0);
+		int before = helper.getLevel().getEntitiesOfClass(CompanionEntity.class, box).size();
+		helper.assertTrue(before == 1,
+				Component.literal("exactly one companion must start in the box, got " + before));
+
+		InteractionResult result = companion.interact(player, InteractionHand.MAIN_HAND,
+				new Vec3(companion.getX(), companion.getY() + companion.getBbHeight() * 0.5,
+						companion.getZ()));
+		helper.assertTrue(result.consumesAction(),
+				Component.literal("the spawn egg interaction must be consumed, got " + result));
+
+		helper.runAfterDelay(10, () -> {
+			int after = helper.getLevel().getEntitiesOfClass(CompanionEntity.class,
+					companion.getBoundingBox().inflate(6.0)).size();
+			helper.assertTrue(after == 1,
+					Component.literal("a spawn egg must never clone a companion — before "
+							+ before + ", after " + after));
 			helper.succeed();
 		});
 	}
