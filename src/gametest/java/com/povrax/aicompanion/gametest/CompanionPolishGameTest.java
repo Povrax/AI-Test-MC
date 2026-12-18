@@ -12,7 +12,7 @@ import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.zombie.Zombie;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
 import net.minecraft.world.entity.projectile.arrow.ThrownTrident;
-import net.minecraft.world.item.ChargedProjectiles;
+import net.minecraft.world.item.component.ChargedProjectiles;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.alchemy.PotionContents;
@@ -425,9 +425,9 @@ public class CompanionPolishGameTest {
 				String tail = companion.getDebugTracker().tailText(40);
 				if (tail.contains("struck ") || tail.contains("critical hit")) {
 					smashed[0] = true;
-					helper.assertTrue(companion.getFallDistance() < 1.5F,
+					helper.assertTrue(companion.fallDistance < 1.5F,
 							Component.literal("the smash must spend the fall distance, got "
-									+ companion.getFallDistance()));
+									+ companion.fallDistance));
 				}
 			});
 		}
