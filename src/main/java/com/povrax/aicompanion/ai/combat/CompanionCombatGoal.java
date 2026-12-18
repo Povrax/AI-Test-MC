@@ -7,6 +7,7 @@ import java.util.Locale;
 
 import com.povrax.aicompanion.AICompanion;
 import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
+import com.povrax.aicompanion.ai.equipment.GearScoring;
 import com.povrax.aicompanion.ai.locomotion.CompanionSpeeds;
 import com.povrax.aicompanion.ai.locomotion.HazardScanner;
 import com.povrax.aicompanion.ai.locomotion.WaterAssist;
@@ -31,6 +32,7 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
+import net.minecraft.world.entity.projectile.hurtingprojectile.Fireball;
 import net.minecraft.world.entity.projectile.throwableitemprojectile.AbstractThrownPotion;
 import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownSplashPotion;
 import net.minecraft.sounds.SoundEvents;
@@ -84,8 +86,21 @@ public class CompanionCombatGoal extends Goal {
 	public static final int ENEMY_STRIKE_LEAD_TICKS = 4;
 	/** Vanilla melee attack cycle (spec 4A item 5): 20 ticks / 1.0 s. */
 	public static final int ENEMY_STRIKE_INTERVAL_TICKS = 20;
-	/** Melee emergency shield range (spec 3B item 6): 2.4 blocks. */
-	private static final double MELEE_SHIELD_RANGE = 2.4;
+	/**
+	 * Melee emergency shield range (spec 3B item 6), widened from 2.4 to
+	 * 3.0 blocks in Phase 6 (spec 6 item 5) so the shield starts rising the
+	 * moment a melee mob steps into its own attack reach instead of waiting
+	 * until it is already swinging.
+	 */
+	private static final double MELEE_SHIELD_RANGE = 3.0;
+	/** A primed/closing Creeper outranks every other threat this close. */
+	public static final double CREEPER_PRIORITY_RANGE = 8.0;
+	/** Ranged attacker within this range triggers cover positioning. */
+	public static final double COVER_SCAN_RANGE = 14.0;
+	/** Melee blocker that may be positioned between us and the archer. */
+	public static final double COVER_BLOCKER_RANGE = 9.0;
+	/** Horizontal reach of an incoming fireball that forces a dodge. */
+	public static final double FIREBALL_DODGE_RANGE = 6.0;
 	/** Creeper emergency shield range (spec 5A item 2): widened to 6.5 blocks. */
 	private static final double BLAST_SHIELD_RANGE = 6.5;
 	/** Raise the shield when the fuse is this hot (spec 5A item 2): > 0.65. */
@@ -183,6 +198,10 @@ public class CompanionCombatGoal extends Goal {
 	private boolean fireResistanceAttempted = false;
 	/** Throttle for the potion inventory scan (spec 6 item 4). */
 	private int potionScanCooldown = 0;
+	/** Re-evaluates the archer cover line every 10 ticks (spec 6 item 5). */
+	private int coverScanCooldown = 0;
+	/** Cover repositions before the goal gives up and fights in the open. */
+	private int coverAttempts = 0;
 
 	public CompanionCombatGoal(CompanionEntity companion) {
 		this.companion = companion;
@@ -248,6 +267,8 @@ public class CompanionCombatGoal extends Goal {
 		this.buffAttempted = false;
 		this.fireResistanceAttempted = false;
 		this.potionScanCooldown = 0;
+		this.coverScanCooldown = 0;
+		this.coverAttempts = 0;
 		// Once-per-engagement aggressive sprint + jump charge (spec 5B item 8).
 		this.bhopCharge = CombatTactics.rollBhopCharge(this.companion.getRandom());
 		// lastLavaDropTick deliberately NOT reset: combat restarts every
@@ -308,6 +329,12 @@ public class CompanionCombatGoal extends Goal {
 			this.dodgeCooldown--;
 		}
 		if (this.dodgeCooldown == 0 && this.tryDodgeArrow(tracker, tick)) {
+			return;
+		}
+		// Phase 6 (spec 6 item 5): incoming fireballs get the same lateral
+		// matrix treatment as arrows — strafe off the flight vector and let
+		// the Blaze's projectile sail past.
+		if (this.dodgeCooldown == 0 && this.tryDodgeFireball(tracker, tick)) {
 			return;
 		}
 
@@ -471,6 +498,32 @@ public class CompanionCombatGoal extends Goal {
 			return true;
 		}
 
+		// --- Threat priority (Phase 6 spec 6 item 5): a Creeper closing
+		// inside 8 blocks outranks whatever sits behind it, so the classic
+		// "kill the approaching Creeper before the Skeleton" ordering
+		// happens even while another mob is already targeted. ---
+		Creeper priorityCreeper = this.nearestCreeper(CREEPER_PRIORITY_RANGE);
+		if (priorityCreeper != null && priorityCreeper != target) {
+			tracker.record(tick, "threat",
+					"creeper priority over " + target.getType().toShortString());
+			this.companion.setTarget(priorityCreeper);
+			target = priorityCreeper;
+		}
+
+		// --- Archers and cover (Phase 6 spec 6 item 5): while a ranged
+		// attacker is firing, reposition so a melee mob ends up on the line
+		// between us and the bow — the zombie eats the arrows instead. ---
+		if (this.coverManoeuvre(tracker, tick)) {
+			return true;
+		}
+
+		// --- Aerial hostiles (Phase 6 spec 6 item 5): a Blaze, Ghast or
+		// Phantom hovering above melee reach is answered with the bow, and
+		// the mode machine below is forced onto the strafing ring. ---
+		boolean aerialTarget = !target.onGround()
+				&& target.getY() > this.companion.getY() + 3.0
+				&& distance > 3.0;
+
 		// --- Ranged bow engagement (spec 5B item 7): bow + arrows equipped
 		// and no hostile inside the 6.0-block melee breach → hold the
 		// 10-16 block perimeter, draw for 20 ticks and fire a real arrow
@@ -496,6 +549,25 @@ public class CompanionCombatGoal extends Goal {
 				&& this.nearestDrawingArcher(ARCHER_AWARENESS_RANGE) != null) {
 			mode = CombatTactics.Mode.STRAFE;
 			recordModeThrottled(tracker, tick, "bow draw — strafing laterally");
+		}
+
+		// --- Strict kiting without a melee weapon (Phase 6 spec 6 item 5):
+		// an empty hand never trades blows — it closes only as far as the
+		// kite ring and then holds that ring instead of charging into melee.
+		boolean meleeArmed = meleeRank(this.companion.getMainHandItem()) > 0;
+		if (!meleeArmed && mode != CombatTactics.Mode.FLEE) {
+			if (mode == CombatTactics.Mode.ATTACK
+					|| (mode == CombatTactics.Mode.APPROACH
+							&& distance <= this.kiteRingDistance())) {
+				mode = CombatTactics.Mode.KITE;
+				recordModeThrottled(tracker, tick, "unarmed — strict kite");
+			}
+		}
+		// --- Aerial hostiles strafe instead of charging (spec 6 item 5). ---
+		if (aerialTarget && mode != CombatTactics.Mode.FLEE
+				&& mode != CombatTactics.Mode.HEAL_RETREAT) {
+			mode = CombatTactics.Mode.STRAFE;
+			recordModeThrottled(tracker, tick, "aerial target — strafing");
 		}
 
 		tracker.setPhase("combat/" + mode.name().toLowerCase(Locale.ROOT),
@@ -550,11 +622,17 @@ public class CompanionCombatGoal extends Goal {
 		tracker.setSpeedMode("walk");
 		// Reset the sprint right before the strike (spec 3B item 4).
 		CompanionSpeeds.setSprinting(this.companion, false);
-		// Aim at the hitbox centre (spec 3B item 4): low 0.98-block baby
-		// hitboxes must never be missed by a feet-level aim.
-		Vec3 aimPoint = target.getBoundingBox().getCenter();
+		// Phase 6 (spec 6 item 5): aim at the CLOSEST reachable point of
+		// the target's hitbox — the companion's own crosshair line clamped
+		// into the AABB — never blindly at the head or the feet, so an
+		// elevation difference cannot make the strike look past the mob.
+		// (A low 0.98-block baby hitbox is still covered: the clamp lands
+		// inside their box instead of over-shooting it.)
+		Vec3 aimPoint = CombatTactics.closestPointOnBox(
+				target.getBoundingBox(), this.companion.getEyePosition());
 		this.companion.getLookControl().setLookAt(aimPoint.x, aimPoint.y, aimPoint.z, 30.0F, 30.0F);
-		double reach = this.companion.position().distanceTo(aimPoint);
+		double reach = this.companion.position()
+				.distanceTo(target.getBoundingBox().getCenter());
 		double attackRange = CombatTactics.attackRangeFor(this.companion.getItemInHand(InteractionHand.MAIN_HAND));
 		boolean spearReach = attackRange > CombatTactics.ATTACK_RANGE;
 		double healthRatio = this.companion.getHealth() / this.companion.getMaxHealth();
@@ -578,7 +656,11 @@ public class CompanionCombatGoal extends Goal {
 				this.companion.stopUsingItem();
 			}
 			this.companion.swingForAttack(InteractionHand.MAIN_HAND);
-			boolean crit = healthRatio > 0.50D && this.companion.getDeltaMovement().y < -0.05D;
+			// Phase 6 (spec 6 item 5): the authentic vanilla critical rule —
+		// airborne AND already accumulating fall distance. A blow thrown on
+		// the way up, or flat on the ground, stays a normal hit.
+		boolean crit = healthRatio > 0.50D && this.companion.getDeltaMovement().y < -0.05D
+				&& this.companion.fallDistance > 0.0F && !this.companion.onGround();
 			if (crit) {
 				this.doCritStrike(target, tracker, tick);
 			} else {
@@ -814,6 +896,188 @@ public class CompanionCombatGoal extends Goal {
 	 * then sidesteps +/-90 degrees relative to the nearest threat along the
 	 * safest validated landing.
 	 */
+	/**
+	 * Phase 6 (spec 6 item 5): reposition so a melee mob ends up on the
+	 * line between the companion and an archer. The destination is the
+	 * point just beyond the blocker along the archer→blocker ray, which is
+	 * the only place where the blocker actually intercepts the arrows.
+	 * Returns {@code true} when it issued a move (the mode machine is
+	 * skipped for that tick), {@code false} once cover is achieved, no
+	 * archer exists, or the attempt budget is spent.
+	 */
+	private boolean coverManoeuvre(CompanionDebugTracker tracker, int tick) {
+		if (this.fleeTicks > 0 || this.healingRetreat || this.isConsuming()) {
+			return false;
+		}
+		if (this.coverScanCooldown-- > 0) {
+			return false;
+		}
+		this.coverScanCooldown = 10;
+		LivingEntity archer = this.nearestRangedAttacker(COVER_SCAN_RANGE);
+		if (archer == null || this.coverAttempts >= 6) {
+			this.coverAttempts = 0;
+			return false;
+		}
+		LivingEntity blocker = this.nearestMeleeBlocker(archer, COVER_BLOCKER_RANGE);
+		if (blocker == null) {
+			return false;
+		}
+		Vec3 archerPos = archer.position();
+		Vec3 selfPos = this.companion.position();
+		Vec3 blockerPos = blocker.position();
+		Vec3 toSelf = selfPos.subtract(archerPos);
+		double selfDist = toSelf.length();
+		if (selfDist < 1.5) {
+			return false; // too close to the archer to duck behind anything
+		}
+		Vec3 alongSelf = toSelf.scale(1.0 / selfDist);
+		Vec3 toBlocker = blockerPos.subtract(archerPos);
+		double projection = toBlocker.dot(alongSelf);
+		double perp = archerPos.add(alongSelf.scale(projection)).distanceTo(blockerPos);
+		if (projection > 0.5 && projection < selfDist && perp < 1.6) {
+			return false; // the blocker is already standing in the line of fire
+		}
+		Vec3 ray = blockerPos.subtract(archerPos);
+		double rayLength = ray.length();
+		if (rayLength < 1.0E-3) {
+			return false;
+		}
+		Vec3 destination = blockerPos.add(ray.scale(2.0 / rayLength));
+		if (selfPos.distanceTo(destination) < 0.75) {
+			return false;
+		}
+		this.coverAttempts++;
+		this.companion.getNavigation().moveTo(destination.x, destination.y,
+				destination.z, RING_SPEED);
+		tracker.record(tick, "cover",
+				"ducking behind " + blocker.getType().toShortString() + " from "
+						+ archer.getType().toShortString());
+		return true;
+	}
+
+	/** Nearest live archer-class mob (skeleton, stray, pillager, blaze, ...). */
+	private LivingEntity nearestRangedAttacker(double range) {
+		AABB scan = this.companion.getBoundingBox().inflate(range);
+		LivingEntity best = null;
+		double bestDist = range * range;
+		for (Monster monster : this.companion.level().getEntitiesOfClass(
+				Monster.class, scan, m -> m.isAlive() && m != this.companion
+						&& !m.isPassenger())) {
+			if (!isRangedAttackerId(monster)) {
+				continue;
+			}
+			double dist = monster.distanceToSqr(this.companion);
+			if (dist < bestDist) {
+				bestDist = dist;
+				best = monster;
+			}
+		}
+		return best;
+	}
+
+	/** Nearest live melee mob that can stand in for cover against {@code archer}. */
+	private LivingEntity nearestMeleeBlocker(LivingEntity archer, double range) {
+		AABB scan = this.companion.getBoundingBox().inflate(range);
+		LivingEntity best = null;
+		double bestDist = range * range;
+		for (Monster monster : this.companion.level().getEntitiesOfClass(
+				Monster.class, scan, m -> m.isAlive() && m != this.companion
+						&& m != archer && !m.isPassenger())) {
+			if (!isMeleeBlockerId(monster)) {
+				continue;
+			}
+			double dist = monster.distanceToSqr(this.companion);
+			if (dist < bestDist) {
+				bestDist = dist;
+				best = monster;
+			}
+		}
+		return best;
+	}
+
+	private static boolean isRangedAttackerId(LivingEntity entity) {
+		String id = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).getPath();
+		return id.equals("skeleton") || id.equals("stray") || id.equals("bogged")
+				|| id.equals("pillager") || id.equals("blaze") || id.equals("witch");
+	}
+
+	private static boolean isMeleeBlockerId(LivingEntity entity) {
+		String id = BuiltInRegistries.ENTITY_TYPE.getKey(entity.getType()).getPath();
+		return id.equals("zombie") || id.equals("husk") || id.equals("drowned")
+				|| id.equals("spider") || id.equals("cave_spider")
+				|| id.equals("zombified_piglin") || id.equals("piglin")
+				|| id.equals("vindicator") || id.equals("enderman");
+	}
+
+	/**
+	 * Phase 6 (spec 6 item 5): strafe out of the flight path of an inbound
+	 * fireball with the same lateral matrix treatment arrows get — pick the
+	 * safe side perpendicular to the incoming vector and hop into it.
+	 */
+	private boolean tryDodgeFireball(CompanionDebugTracker tracker, int tick) {
+		AABB scan = this.companion.getBoundingBox().inflate(FIREBALL_DODGE_RANGE);
+		List<Fireball> incoming = this.companion.level().getEntitiesOfClass(
+				Fireball.class, scan,
+				ball -> ball.isAlive() && ball.getOwner() != this.companion);
+		Fireball closest = null;
+		double closestDist = Double.MAX_VALUE;
+		for (Fireball ball : incoming) {
+			Vec3 velocity = ball.getDeltaMovement();
+			double horizontal = Math.hypot(velocity.x, velocity.z);
+			if (horizontal < 1.0E-4) {
+				continue;
+			}
+			Vec3 toCompanion = this.companion.position().subtract(ball.position());
+			double approach = Math.hypot(toCompanion.x, toCompanion.z);
+			if (approach < 1.0E-4) {
+				continue;
+			}
+			double dot = (velocity.x * toCompanion.x + velocity.z * toCompanion.z)
+					/ (horizontal * approach);
+			if (dot < 0.7) {
+				continue;
+			}
+			double dist = ball.distanceToSqr(this.companion);
+			if (dist < closestDist) {
+				closestDist = dist;
+				closest = ball;
+			}
+		}
+		if (closest == null) {
+			return false;
+		}
+		Level level = this.companion.level();
+		Vec3 velocity = closest.getDeltaMovement();
+		double horizontal = Math.hypot(velocity.x, velocity.z);
+		Vec3 forward = new Vec3(velocity.x / horizontal, 0.0, velocity.z / horizontal);
+		Vec3 left = new Vec3(-forward.z, 0.0, forward.x).scale(CombatTactics.DODGE_SPEED);
+		Vec3 right = new Vec3(forward.z, 0.0, -forward.x).scale(CombatTactics.DODGE_SPEED);
+		Vec3 best = null;
+		double bestScore = Double.MAX_VALUE;
+		for (Vec3 dodge : new Vec3[] {left, right}) {
+			if (!isSafeDodgeLanding(level, this.companion.position(), dodge)) {
+				continue;
+			}
+			double score = HazardScanner.scoreArea(level,
+					dodgeFeet(this.companion.position(), dodge), 1);
+			if (score < bestScore) {
+				bestScore = score;
+				best = dodge;
+			}
+		}
+		if (best == null) {
+			return false;
+		}
+		double popUp = this.companion.onGround() ? 0.35 : Math.max(
+				this.companion.getDeltaMovement().y, 0.0);
+		this.companion.setDeltaMovement(best.x, popUp, best.z);
+		this.companion.syncMotion();
+		tracker.record(tick, "dodge",
+				"fireball sidestep " + (best == left ? "left" : "right") + " of "
+						+ Math.round(Math.sqrt(closestDist)) + "-block blast");
+		return true;
+	}
+
 	private boolean tryDodgeArrow(CompanionDebugTracker tracker, int tick) {
 		if (this.dodgeCooldown > 0) {
 			return false;
@@ -1047,10 +1311,23 @@ public class CompanionCombatGoal extends Goal {
 	 */
 	private boolean blastShieldWants() {
 		Creeper creeper = this.nearestCreeper(BLAST_SHIELD_RANGE);
-		return creeper != null && creeper.getSwelling(1.0F) > BLAST_SHIELD_SWELL
-				&& !CombatTactics.blastEscapeClears(this.companion.distanceTo(creeper),
-						creeper.getSwelling(1.0F));
+		if (creeper == null) {
+			return false;
+		}
+		float swell = creeper.getSwelling(1.0F);
+		if (swell <= BLAST_SHIELD_SWELL) {
+			return false;
+		}
+		// Phase 6 (spec 6 item 5): sitting inside the creeper's real
+		// explosion radius while the fuse burns means there is no distance
+		// left to buy — raise immediately instead of waiting for the
+		// escape calculation to rule the run out.
+		if (this.companion.distanceTo(creeper) <= CombatTactics.CREEPER_BLAST_RADIUS) {
+			return true;
+		}
+		return !CombatTactics.blastEscapeClears(this.companion.distanceTo(creeper), swell);
 	}
+
 
 	/**
 	 * Rhythm gate (spec 4A item 5): the shield may rise only outside the
@@ -1404,7 +1681,14 @@ public class CompanionCombatGoal extends Goal {
 		}
 		// A hostile inside 6.0 blocks cancels the ranged stance: swap to
 		// the best melee weapon and re-enter the normal mode machine.
-		if (this.nearestHostileWithin(CombatTactics.BOW_MELEE_BREACH) != null) {
+		// Phase 6 (spec 6 item 5): an AERIAL hostile never cancels it — a
+		// hovering Blaze / Ghast / Phantom has no reachable melee hitbox, so
+		// the bow stays out even at close quarters.
+		LivingEntity breacher = this.nearestHostileWithin(CombatTactics.BOW_MELEE_BREACH);
+		boolean aerialBreacher = breacher != null && breacher != target
+				&& !breacher.onGround()
+				&& breacher.getY() > this.companion.getY() + 3.0;
+		if (breacher != null && !aerialBreacher) {
 			if (this.isRangedWeapon(this.companion.getMainHandItem())) {
 				this.equipBestMelee(tracker, tick, "hostile breached 6.0 — best melee equipped");
 			}
@@ -1728,27 +2012,16 @@ public class CompanionCombatGoal extends Goal {
 	 * Shovel 2, Hoe 1 (26.4 tools are plain Items — the registry id
 	 * carries the tool class).
 	 */
+	/**
+	 * Melee quality of a stack, delegated to the shared {@link GearScoring}
+	 * tier table so the combat goal and the auto-equip sweep agree on one
+	 * ranking — sword 5, axe 4, mace 3, trident 2, then the tool tier.
+	 * Phase 6 (spec 6 items 5 and 6) needs the mace and the trident to
+	 * count as real melee weapons, otherwise an armed companion would be
+	 * mistaken for an unarmed one and forced into pure kiting.
+	 */
 	private static int meleeRank(ItemStack stack) {
-		if (stack.isEmpty()) {
-			return 0;
-		}
-		String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath();
-		if (id.contains("sword")) {
-			return 5;
-		}
-		if (id.contains("pickaxe")) {
-			return 3;
-		}
-		if (id.contains("axe")) {
-			return 4;
-		}
-		if (id.contains("shovel")) {
-			return 2;
-		}
-		if (id.contains("hoe")) {
-			return 1;
-		}
-		return 0;
+		return GearScoring.weaponTier(stack);
 	}
 
 	/** Nearest live creeper within {@code range}, or null (spec item 6). */

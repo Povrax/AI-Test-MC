@@ -152,6 +152,14 @@ public final class CompanionLocomotion {
 
 			this.maintainAirBoost(companion);
 
+			// Phase 6 (spec 6 item 5): authentic vanilla sprint. The player
+			// tops out at 5.6 m/s (0.28 blocks/tick); nav-driven ground
+			// motion above the 0.34 ceiling is the "hyper-speed" glitch, so
+			// it is trimmed back every tick. Deliberate gap jumps keep their
+			// calibrated launch speeds (airBoostTicks > 0) and airborne
+			// momentum from dodges or knockback is left alone.
+			this.clampSprintSpeed(companion);
+
 			if (this.jumpCooldown > 0) {
 				this.jumpCooldown--;
 			}
@@ -228,6 +236,33 @@ public final class CompanionLocomotion {
 	 * overshoot the landing block. +1 step-up hops are exempt (see
 	 * {@link #landingBrakeApplies(int)}) — they must keep their momentum.
 	 */
+	/** Vanilla player sprint speed (blocks/tick) = 5.6 m/s. */
+	private static final double SPRINT_SPEED_CEILING = 0.34;
+
+	/**
+	 * Phase 6 (spec 6 item 5): keeps sprinting inside the vanilla player
+	 * envelope. Anything a sprinting, pathfinding companion accumulates
+	 * above 0.34 blocks/tick on the ground is trimmed back to that ceiling
+	 * once per tick — the 5.6 m/s sprint stays authentic and the
+	 * villager-like hyper-speed glitch cannot build up. Parkour launches
+	 * and airborne momentum are deliberately excluded.
+	 */
+	private void clampSprintSpeed(CompanionEntity companion) {
+		if (this.airBoostTicks > 0 || this.awaitingLanding) {
+			return; // deliberate parkour launch keeps its calibrated speed
+		}
+		if (!companion.onGround() || !companion.getNavigation().isInProgress()) {
+			return; // airborne momentum (dodge, knockback) is left alone
+		}
+		Vec3 motion = companion.getDeltaMovement();
+		double horizontal = Math.sqrt(motion.x * motion.x + motion.z * motion.z);
+		if (horizontal <= SPRINT_SPEED_CEILING) {
+			return;
+		}
+		double scale = SPRINT_SPEED_CEILING / horizontal;
+		companion.setDeltaMovement(motion.x * scale, motion.y, motion.z * scale);
+	}
+
 	private void maintainAirBoost(CompanionEntity companion) {
 		if (this.awaitingLanding) {
 			if (companion.onGround()) {
@@ -553,6 +588,10 @@ public final class CompanionLocomotion {
 				|| HazardScanner.isBufferedHazardBlock(level.getBlockState(landing))) {
 			return false;
 		}
+		// Phase 6 (spec 6 item 5): a bhop is always a TRUE sprint jump —
+		// never a slow walk-jump. Sprinting is re-asserted right at take-off
+		// so the 1.25x attribute modifier is live for the whole arc.
+		CompanionSpeeds.setSprinting(companion, true);
 		companion.setDeltaMovement(motion.x, power, motion.z);
 		companion.syncMotion();
 		return true;

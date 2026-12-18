@@ -11,6 +11,8 @@ import com.povrax.aicompanion.entity.CompanionEntity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.ai.navigation.PathNavigation;
+import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.level.pathfinder.PathType;
 import org.jspecify.annotations.Nullable;
 
@@ -42,6 +44,9 @@ public class CompanionFollowGoal extends Goal {
 	private int timeToRecalcPath;
 	private float oldWaterCost;
 	private boolean sprinting = false;
+	/** Throttled hostile scan so combat focus costs one query per 10 ticks. */
+	private int hostileScanCooldown = 0;
+	private boolean hostileNearby = false;
 
 	public CompanionFollowGoal(CompanionEntity companion, float startDistance, float stopDistance) {
 		this.companion = companion;
@@ -57,6 +62,14 @@ public class CompanionFollowGoal extends Goal {
 		// Phase 6 (spec 6 item 1): sitting AND the STAY stance both hard-stop
 		// following — a hold order can never be overridden by this goal.
 		if (owner == null || this.companion.isMovementLocked()) {
+			return false;
+		}
+		// Phase 6 (spec 6 item 5): combat focus beats blind following. Even
+		// before the target goal latches a mob, a live monster within 8
+		// blocks holds the companion in place to fight instead of walking
+		// away with its back turned. Passive companions keep following.
+		if (this.companion.getTarget() != null || this.companion.isCombatEngaged()
+				|| (!this.companion.isPassive() && this.refreshHostileScan())) {
 			return false;
 		}
 		if (this.companion.unableToMoveToOwner()) {
@@ -81,6 +94,10 @@ public class CompanionFollowGoal extends Goal {
 			// a seated or STAY-ordered companion NEVER follows, even mid-route.
 			return false;
 		}
+		if (this.companion.getTarget() != null || this.companion.isCombatEngaged()
+				|| (!this.companion.isPassive() && this.hostileNearby)) {
+			return false;
+		}
 		if (this.companion.getParkourRoute() != null) {
 			// Keep driving the parkour route even while navigation idles.
 			return true;
@@ -92,6 +109,23 @@ public class CompanionFollowGoal extends Goal {
 	@Override
 	public boolean requiresUpdateEveryTick() {
 		return true;
+	}
+
+	/**
+	 * Refreshes (every 10 ticks) whether a live {@link Monster} sits within
+	 * 8 blocks of the companion — the signal used to hold a follow path and
+	 * fight instead of walking away (Phase 6 spec 6 item 5).
+	 */
+	private boolean refreshHostileScan() {
+		if (this.hostileScanCooldown-- > 0) {
+			return this.hostileNearby;
+		}
+		this.hostileScanCooldown = 10;
+		AABB box = this.companion.getBoundingBox().inflate(8.0);
+		this.hostileNearby = !this.companion.level().getEntitiesOfClass(
+				Monster.class, box,
+				m -> m.isAlive() && m != this.companion).isEmpty();
+		return this.hostileNearby;
 	}
 
 	@Override

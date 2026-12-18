@@ -3,6 +3,8 @@ package com.povrax.aicompanion.ai.combat;
 import java.util.List;
 import java.util.function.ToDoubleFunction;
 
+import net.minecraft.util.Mth;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -25,6 +27,8 @@ public final class CombatTactics {
 	public static final double KITE_RANGE = 3.2;
 	/** Health ratio at which self-preservation overrides fighting. */
 	public static final double FLEE_HEALTH_RATIO = 0.35;
+	/** Vanilla creeper explosion radius — 3 blocks of full damage. */
+	public static final double CREEPER_BLAST_RADIUS = 3.0;
 	/** Above this alignment (0..1) an arrow is considered aimed at the companion. */
 	public static final double ARROW_INCOMING_DOT = 0.85;
 	/** Sideways impulse applied when dodging. */
@@ -302,4 +306,19 @@ public final class CombatTactics {
 		double reachable = distance + 0.28 * remainingFuseTicks;
 		return reachable >= 4.0;
 	}
+	/**
+	 * Phase 6 (spec 6 item 5): the closest point of {@code box} that
+	 * {@code eye} can actually aim at — each axis clamped independently so
+	 * the horizontal crosshair line is projected onto the hitbox. Aiming at
+	 * the head (or the feet) of a mob that sits above or below us overshoots
+	 * the box; this clamp always lands inside it, which is what makes
+	 * elevation-correct strikes work.
+	 */
+	public static Vec3 closestPointOnBox(AABB box, Vec3 eye) {
+		return new Vec3(
+				Mth.clamp(eye.x, box.minX, box.maxX),
+				Mth.clamp(eye.y, box.minY, box.maxY),
+				Mth.clamp(eye.z, box.minZ, box.maxZ));
+	}
+
 }
