@@ -43,6 +43,8 @@ import net.minecraft.world.item.CrossbowItem;
 import net.minecraft.world.item.TridentItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.item.MaceItem;
+import net.minecraft.world.entity.projectile.arrow.ThrownTrident;
 import net.minecraft.world.item.ShieldItem;
 import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownLingeringPotion;
 import net.minecraft.world.item.alchemy.PotionContents;
@@ -101,6 +103,12 @@ public class CompanionCombatGoal extends Goal {
 	public static final double COVER_BLOCKER_RANGE = 9.0;
 	/** Horizontal reach of an incoming fireball that forces a dodge. */
 	public static final double FIREBALL_DODGE_RANGE = 6.0;
+	/** Mace aerial slam: launch cooldown and minimum fall for a smash. */
+	public static final int MACE_SLAM_COOLDOWN = 60;
+	/** Trident ranged finisher: throw range and reload delay. */
+	public static final double TRIDENT_THROW_MIN = 6.0;
+	public static final double TRIDENT_THROW_MAX = 20.0;
+	public static final int TRIDENT_THROW_COOLDOWN = 80;
 	/** Creeper emergency shield range (spec 5A item 2): widened to 6.5 blocks. */
 	private static final double BLAST_SHIELD_RANGE = 6.5;
 	/** Raise the shield when the fuse is this hot (spec 5A item 2): > 0.65. */
@@ -202,6 +210,10 @@ public class CompanionCombatGoal extends Goal {
 	private int coverScanCooldown = 0;
 	/** Cover repositions before the goal gives up and fights in the open. */
 	private int coverAttempts = 0;
+	/** Ticks until the next mace aerial slam may launch (spec 6 item 6). */
+	private int maceSlamCooldown = 0;
+	/** Ticks until the next trident ranged finisher may be thrown. */
+	private int tridentThrowCooldown = 0;
 
 	public CompanionCombatGoal(CompanionEntity companion) {
 		this.companion = companion;
@@ -269,6 +281,8 @@ public class CompanionCombatGoal extends Goal {
 		this.potionScanCooldown = 0;
 		this.coverScanCooldown = 0;
 		this.coverAttempts = 0;
+		this.maceSlamCooldown = 0;
+		this.tridentThrowCooldown = 0;
 		// Once-per-engagement aggressive sprint + jump charge (spec 5B item 8).
 		this.bhopCharge = CombatTactics.rollBhopCharge(this.companion.getRandom());
 		// lastLavaDropTick deliberately NOT reset: combat restarts every
@@ -524,6 +538,18 @@ public class CompanionCombatGoal extends Goal {
 				&& target.getY() > this.companion.getY() + 3.0
 				&& distance > 3.0;
 
+		// --- Trident ranged finisher (Phase 6 spec 6 item 6): with Loyalty
+		// on the trident it doubles as a long-range poke before the melee
+		// closes — thrown only outside the melee band, never in the face of
+		// the target. ---
+		if (this.tridentThrowCooldown > 0) {
+			this.tridentThrowCooldown--;
+		}
+		if (this.fleeTicks <= 0 && !this.healingRetreat && !this.isConsuming()
+				&& this.tryTridentThrow(target, distance, tracker, tick)) {
+			return true;
+		}
+
 		// --- Ranged bow engagement (spec 5B item 7): bow + arrows equipped
 		// and no hostile inside the 6.0-block melee breach → hold the
 		// 10-16 block perimeter, draw for 20 ticks and fire a real arrow
@@ -637,6 +663,20 @@ public class CompanionCombatGoal extends Goal {
 		boolean spearReach = attackRange > CombatTactics.ATTACK_RANGE;
 		double healthRatio = this.companion.getHealth() / this.companion.getMaxHealth();
 		if (reach <= attackRange && this.companion.getSensing().hasLineOfSight(target)) {
+			// Phase 6 (spec 6 item 6): mace aerial slam. Launch high enough
+			// that the descent crosses the vanilla 1.5-block smash threshold,
+			// and hold the blow until it does — then Mob.doHurtTarget applies
+			// MaceItem.getAttackDamageBonus exactly as vanilla would.
+			if (this.tryMaceSlam(target, tracker, tick)) {
+				return;
+			}
+			if (this.companion.getMainHandItem().getItem() instanceof MaceItem
+					&& this.companion.getDeltaMovement().y < -0.05D
+					&& !MaceItem.canSmashAttack(this.companion)) {
+				// Still above the smash threshold — wait for the fall to
+				// accumulate before releasing the strike.
+				return;
+			}
 			// Crit setup (spec 5B item 8): healthy + ready → hop 0.36 Y and
 			// land the 1.5x blow while falling.
 			if (healthRatio > 0.50D && this.companion.onGround()) {
@@ -684,6 +724,101 @@ public class CompanionCombatGoal extends Goal {
 		} else {
 			this.moveToTarget(target, APPROACH_SPEED);
 		}
+	}
+
+	/**
+	 * Phase 6 (spec 6 item 6): mace aerial slam. A 0.62 launch clears roughly
+	 * 2.7 blocks, so the descent accumulates {@code fallDistance} well past
+	 * the vanilla {@link MaceItem#canSmashAttack} threshold of 1.5 — at which
+	 * point {@code Mob.doHurtTarget} routes the blow through
+	 * {@code MaceItem.getAttackDamageBonus} and the smash damage lands for
+	 * real. Only fires on the ground, inside melee range, with headroom.
+	 */
+	private boolean tryMaceSlam(LivingEntity target, CompanionDebugTracker tracker, int tick) {
+		if (this.maceSlamCooldown > 0) {
+			this.maceSlamCooldown--;
+			return false;
+		}
+		if (!this.companion.getMainHandItem().getItem() instanceof MaceItem) {
+			return false;
+		}
+		if (!this.companion.onGround() || MaceItem.canSmashAttack(this.companion)) {
+			return false;
+		}
+		double distance = this.companion.distanceTo(target);
+		if (distance > 4.0 || distance < 1.0) {
+			return false;
+		}
+		// Headroom: the arc needs the two blocks above the launch point.
+		Level level = this.companion.level();
+		BlockPos feet = this.companion.blockPosition();
+		if (!HazardScanner.isPassable(level, feet.above())
+				|| !HazardScanner.isPassable(level, feet.above(2))) {
+			return false;
+		}
+		Vec3 toward = target.position().subtract(this.companion.position());
+		double horizontal = Math.hypot(toward.x, toward.z);
+		double speed = horizontal > 0.15D ? Math.min(0.30D, 0.6D / horizontal) : 0.0D;
+		Vec3 motion = this.companion.getDeltaMovement();
+		this.companion.setDeltaMovement(
+				horizontal > 0.15D ? toward.x / horizontal * speed : motion.x,
+				0.62D,
+				horizontal > 0.15D ? toward.z / horizontal * speed : motion.z);
+		this.companion.syncMotion();
+		this.maceSlamCooldown = MACE_SLAM_COOLDOWN;
+		tracker.record(tick, "mace",
+				"aerial slam launch — smash threshold 1.5 blocks");
+		return true;
+	}
+
+	/**
+	 * Phase 6 (spec 6 item 6): trident ranged finisher. A Loyalty trident
+	 * is lobbed at a distant target on a ballistic arc; the projectile is a
+	 * genuine {@link ThrownTrident} carrying the trident's own damage, and
+	 * the companion keeps its weapon equipped because vanilla's loyalty
+	 * return only ever targets a {@code Player} owner.
+	 */
+	private boolean tryTridentThrow(LivingEntity target, double distance,
+			CompanionDebugTracker tracker, int tick) {
+		if (this.tridentThrowCooldown > 0 || distance < TRIDENT_THROW_MIN
+				|| distance > TRIDENT_THROW_MAX) {
+			return false;
+		}
+		ItemStack held = this.companion.getMainHandItem();
+		if (!held.is(Items.TRIDENT)) {
+			return false;
+		}
+		// Loyalty gates the throw exactly as the spec requires — a trident
+		// without it stays a melee-only weapon.
+		if (GearScoring.enchantLevel(held, "loyalty") <= 0) {
+			return false;
+		}
+		if (!this.companion.getSensing().hasLineOfSight(target)) {
+			return false;
+		}
+		Level level = this.companion.level();
+		Vec3 eye = this.companion.getEyePosition();
+		Vec3 targetPos = target.position().add(0.0D, target.getBbHeight() * 0.5D, 0.0D);
+		Vec3 leadPerTick = new Vec3(
+				target.getX() - target.xo, target.getY() - target.yo, target.getZ() - target.zo);
+		Vec3 aim = CombatTactics.predictAimPoint(eye, targetPos, leadPerTick, distance);
+		Vec3 direction = aim.subtract(eye);
+		if (direction.lengthSqr() < 1.0E-4D) {
+			return false;
+		}
+		ThrownTrident trident = new ThrownTrident(level,
+				eye.x, eye.y, eye.z, held.copyWithCount(1));
+		trident.setPos(eye.x, eye.y, eye.z);
+		trident.shoot(direction.x, direction.y, direction.z, 2.5F, 0.0F);
+		trident.pickup = AbstractArrow.Pickup.DISALLOWED;
+		level.addFreshEntity(trident);
+		level.playSound(null, eye.x, eye.y, eye.z,
+				SoundEvents.TRIDENT_THROW.value(), SoundSource.PLAYERS, 1.0F, 1.0F);
+		this.tridentThrowCooldown = TRIDENT_THROW_COOLDOWN;
+		tracker.record(tick, "trident",
+				"ranged finisher at " + (Math.round(distance * 10.0) / 10.0)
+						+ " blocks (Loyalty return)");
+		return true;
 	}
 
 	/**

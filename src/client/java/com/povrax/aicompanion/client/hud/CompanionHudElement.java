@@ -62,7 +62,11 @@ public final class CompanionHudElement implements HudElement {
 		graphics.blitSprite(GuiPipeline.TEXTURED, HEART_FULL, textX, statsY, 9, 9);
 		graphics.text(font, Math.round(state.health) + "/24", textX + 11, statsY, 0xFFFF5555, true);
 		graphics.blitSprite(GuiPipeline.TEXTURED, ARMOR_FULL, textX + 56, statsY, 9, 9);
-		graphics.text(font, String.valueOf(state.armor), textX + 67, statsY, 0xAAAAAA, true);
+		// Phase 6 (spec 6 item 7b): the raw ARMOR attribute can exceed the
+		// vanilla 20-point scale, so it is clamped before it is drawn —
+		// otherwise the readout renders as "30/20".
+		int armorShown = Math.max(0, Math.min(20, state.armor));
+		graphics.text(font, armorShown + "/20", textX + 67, statsY, 0xAAAAAA, true);
 		graphics.blitSprite(GuiPipeline.TEXTURED, FOOD_FULL, textX + 96, statsY, 9, 9);
 		graphics.text(font, state.foodLevel + "/20", textX + 107, statsY, 0xFFAA00, true);
 

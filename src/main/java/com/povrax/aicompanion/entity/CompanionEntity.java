@@ -47,6 +47,7 @@ import net.minecraft.world.entity.EntityReference;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.projectile.FireworkRocketEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.entity.LivingEntity;
@@ -1001,6 +1002,7 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 				this.tickStanceAndMode();
 				this.pickupGroundItems();
 				this.tickAutoEquip();
+				this.tickElytraFollow();
 				this.locomotion.tick(this);
 				this.debugTracker.finalizeTick(this);
 			}
@@ -1042,6 +1044,76 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	 * attribute stats + enchantment scoring). Skipped while combat is
 	 * running so it can never fight the combat goal over the main hand.
 	 */
+	/** Ticks left until the next firework boost while gliding (spec 6 item 7c). */
+	private int elytraRocketCooldown = 0;
+
+	/**
+	 * Phase 6 (spec 6 item 7c): air travel with the owner. While the owner
+	 * {@code isFallFlying()} and the companion wears a usable Elytra in the
+	 * chest slot, it deploys its own glider, burns a Firework Rocket from
+	 * the backpack every couple of seconds to keep up, and drops back to
+	 * normal physics the moment the owner touches down.
+	 */
+	private void tickElytraFollow() {
+		LivingEntity owner = this.getOwner();
+		boolean ownerGliding = owner != null && owner.isFallFlying();
+		if (!ownerGliding) {
+			if (this.isFallFlying()) {
+				this.stopFallFlying();
+				this.elytraRocketCooldown = 0;
+				this.debugTracker.record(this.tickCount, "elytra",
+						"owner landed — glider stowed");
+			}
+			return;
+		}
+		// A seated or STAY-ordered companion never takes to the air.
+		if (this.isOrderedToSit() || this.isMovementLocked()) {
+			return;
+		}
+		ItemStack chest = this.getItemBySlot(EquipmentSlot.CHEST);
+		if (!LivingEntity.canGlideUsing(chest, EquipmentSlot.CHEST)) {
+			return;
+		}
+		if (!this.isFallFlying()) {
+			// Launch only once airborne: deploying from the floor would
+			// just trip the glider straight back down.
+			if (this.onGround()) {
+				return;
+			}
+			this.setSharedFlag(7, true); // Entity.FLAG_FALL_FLYING
+			this.elytraRocketCooldown = 20;
+			this.debugTracker.record(this.tickCount, "elytra",
+					"elytra deployed — following the owner in the air");
+			return;
+		}
+		if (this.elytraRocketCooldown > 0) {
+			this.elytraRocketCooldown--;
+			return;
+		}
+		SimpleContainer inventory = this.getInventory();
+		int rocketSlot = -1;
+		for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+			if (inventory.getItem(slot).is(Items.FIREWORK_ROCKET)) {
+				rocketSlot = slot;
+				break;
+			}
+		}
+		if (rocketSlot < 0) {
+			this.elytraRocketCooldown = 20;
+			return;
+		}
+		ItemStack rocketStack = inventory.getItem(rocketSlot);
+		FireworkRocketEntity rocket = new FireworkRocketEntity(
+				this.level(), rocketStack.copyWithCount(1), this);
+		rocket.setPos(this.getX(), this.getY(), this.getZ());
+		this.level().addFreshEntity(rocket);
+		rocketStack.shrink(1);
+		// Two seconds between boosts keeps the pace with a sprinting owner
+		// instead of rocket-boosting every tick.
+		this.elytraRocketCooldown = 40;
+		this.debugTracker.record(this.tickCount, "elytra", "firework boost");
+	}
+
 	private void tickAutoEquip() {
 		if (!this.isAutoEquipEnabled() || this.isCombatEngaged()) {
 			return;
