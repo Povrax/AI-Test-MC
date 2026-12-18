@@ -440,6 +440,7 @@ public final class HazardScanner {
 		}
 
 		double bestScore = Double.MAX_VALUE;
+		double bestToward = Double.NEGATIVE_INFINITY;
 		double bestDx = ax;
 		double bestDz = az;
 		for (double[] dir : ESCAPE_DIRS) {
@@ -450,7 +451,12 @@ public final class HazardScanner {
 				// Points back at the threat: heavily discourage unless it is the only safe way.
 				score += -toward * 4.0;
 			}
-			if (score < bestScore) {
+			// Equal scores (e.g. all candidates off the platform edge) break
+			// toward the direction that actually points away from the threat —
+			// otherwise the fixed list order can pick a sideways/diagonal
+			// escape and the retreat winds instead of gaining distance.
+			if (score < bestScore || (score == bestScore && toward > bestToward)) {
+				bestToward = toward;
 				bestScore = score;
 				bestDx = dir[0];
 				bestDz = dir[1];

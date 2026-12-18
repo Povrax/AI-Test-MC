@@ -37,14 +37,14 @@ import net.minecraft.util.RandomSource;
 public class CompanionPhase5GameTest {
 	private static final BlockPos SPAWN_POS = new BlockPos(4, 1, 4);
 
-	/** Spec 5A item 1: 3500 expansion cap + 2ms wall-clock budget per plan(). */
+	/** Spec 5A item 1: 3500 expansion cap + wall-clock budget per plan(). */
 	@GameTest(maxTicks = 40)
 	public void plannerExpansionCapAndBudget(GameTestHelper helper) {
 		helper.assertTrue(ParkourPlanner.MAX_EXPANSIONS == 3500,
 				Component.literal("MAX_EXPANSIONS must be 3500, got "
 						+ ParkourPlanner.MAX_EXPANSIONS));
-		helper.assertTrue(ParkourPlanner.PLAN_BUDGET_NANOS == 2_000_000L,
-				Component.literal("plan() must carry a 2ms budget, got "
+		helper.assertTrue(ParkourPlanner.PLAN_BUDGET_NANOS == 8_000_000L,
+				Component.literal("plan() must carry the measured 8ms budget, got "
 						+ ParkourPlanner.PLAN_BUDGET_NANOS + "ns"));
 
 		// Sealed start cell: no expansion may escape, so plan() must

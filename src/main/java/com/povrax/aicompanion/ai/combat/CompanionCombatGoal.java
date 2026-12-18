@@ -673,19 +673,6 @@ public class CompanionCombatGoal extends Goal {
 	}
 
 	private void tickFlee(LivingEntity target, boolean creeperThreat, CompanionDebugTracker tracker, int tick) {
-		if (tick % 10 == 0) {
-			Vec3 vel = this.companion.getDeltaMovement();
-			System.out.println("[flee-debug] tick=" + tick
-					+ " dist=" + String.format("%.2f", this.companion.distanceTo(target))
-					+ " nav=" + this.companion.getNavigation().isInProgress()
-					+ " speed=" + String.format("%.3f", Math.hypot(vel.x, vel.z))
-					+ " shift=" + this.companion.isShiftKeyDown()
-					+ " consuming=" + this.companion.isConsuming()
-					+ " using=" + this.companion.isUsingItem()
-					+ " blocking=" + this.companion.isBlocking()
-					+ " sprint=" + this.companion.isSprinting()
-					+ " pos=" + this.companion.blockPosition().toShortString());
-		}
 		tracker.setSpeedMode("sprint");
 		CompanionSpeeds.setSprinting(this.companion, true);
 		// Low-HP / healing-retreat flight chains safe sprint + jump hops
@@ -707,8 +694,12 @@ public class CompanionCombatGoal extends Goal {
 			// Creeper swell kiting (spec item 6) runs further out than a
 			// health flee; the healing retreat (spec 3B item 6) backs off
 			// exactly 6.5 blocks away from the hostiles.
+			// Smaller reachable fallbacks: a full 6-block destination off
+			// the platform edge fails to path, and a 14-block fallback
+			// fails too — shorter hops keep the retreat actually moving
+			// until the companion reaches the far corner of the floor.
 			double[] ranges = creeperThreat
-					? new double[] {CREEPER_FLEE_DISTANCE, 14.0}
+					? new double[] {CREEPER_FLEE_DISTANCE, 4.5, 3.0}
 					: this.healingRetreat
 							? new double[] {CombatTactics.HEAL_RETREAT_DISTANCE, 14.0}
 							: new double[] {14.0, 7.0};
@@ -717,11 +708,7 @@ public class CompanionCombatGoal extends Goal {
 			for (double range : ranges) {
 				BlockPos destination = origin.offset(
 						(int) Math.round(escapeDir.x * range), 0, (int) Math.round(escapeDir.z * range));
-					boolean moved = this.companion.getNavigation().moveTo(destination.getX(), destination.getY(), destination.getZ(), FLEE_SPEED);
-				System.out.println("[flee-debug] repath tick=" + tick + " dest=" + destination.toShortString()
-						+ " ok=" + moved + " from=" + origin.toShortString()
-						+ " dist=" + String.format("%.2f", this.companion.distanceTo(target)));
-				if (moved) {
+					if (this.companion.getNavigation().moveTo(destination.getX(), destination.getY(), destination.getZ(), FLEE_SPEED)) {
 					reached = true;
 					if (tick - this.lastModeRecordTick >= MODE_RECORD_INTERVAL) {
 						this.lastModeRecordTick = tick;
@@ -1019,7 +1006,6 @@ public class CompanionCombatGoal extends Goal {
 	}
 
 	private void raiseShield(InteractionHand hand, CompanionDebugTracker tracker, int tick, String reason) {
-		System.out.println("[shield-debug] tick=" + tick + " reason=" + reason + " distToTarget=" + String.format("%.2f", this.companion.distanceTo(this.companion.getTarget() == null ? this.companion : this.companion.getTarget())));
 		if (!this.companion.isUsingItem()) {
 			this.companion.startUsingItem(hand);
 			tracker.record(tick, "shield", reason);
