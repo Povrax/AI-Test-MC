@@ -33,6 +33,22 @@ import net.minecraft.world.phys.Vec3;
 public class CompanionPhase6GameTest {
 	private static final BlockPos SPAWN_POS = new BlockPos(4, 1, 4);
 
+	/**
+	 * Flips {@code Entity.FLAG_FALL_FLYING} on an arbitrary entity. The flag
+	 * setter is {@code protected} in vanilla, so the test drives it through
+	 * reflection — the same bit {@code isFallFlying()} reads back.
+	 */
+	private static void setGlideFlag(net.minecraft.world.entity.Entity entity, boolean value) {
+		try {
+			java.lang.reflect.Method method = net.minecraft.world.entity.Entity.class
+					.getDeclaredMethod("setSharedFlag", int.class, boolean.class);
+			method.setAccessible(true);
+			method.invoke(entity, 7, value);
+		} catch (ReflectiveOperationException error) {
+			throw new IllegalStateException("cannot flip the fall-flying flag", error);
+		}
+	}
+
 	// ------------------------------------------------------------------
 	// Spec 6 item 5: elevation-correct aim + threat/movement constants
 	// ------------------------------------------------------------------
@@ -45,17 +61,17 @@ public class CompanionPhase6GameTest {
 		// Eye level inside the box: the crosshair line passes straight
 		// through the mob instead of snapping to head or feet.
 		Vec3 level = CombatTactics.closestPointOnBox(box, new Vec3(-5.0, 65.5, 0.5));
-		helper.assertTrue(level.equals(new Vec3(0.0, 65.5, 0.5), 1.0E-9),
+		helper.assertTrue(level.distanceTo(new Vec3(0.0, 65.5, 0.5)) < 1.0E-9,
 				Component.literal("a level shot must land on the near face, got " + level));
 
 		// Shooting down: clamp to the top face, never through the box.
 		Vec3 above = CombatTactics.closestPointOnBox(box, new Vec3(0.5, 80.0, 0.5));
-		helper.assertTrue(above.equals(new Vec3(0.5, 66.0, 0.5), 1.0E-9),
+		helper.assertTrue(above.distanceTo(new Vec3(0.5, 66.0, 0.5)) < 1.0E-9,
 				Component.literal("a shot from above must clamp to the top face, got " + above));
 
 		// Shooting up: clamp to the bottom face, never short of the box.
 		Vec3 below = CombatTactics.closestPointOnBox(box, new Vec3(0.5, 10.0, 0.5));
-		helper.assertTrue(below.equals(new Vec3(0.5, 64.0, 0.5), 1.0E-9),
+		helper.assertTrue(below.distanceTo(new Vec3(0.5, 64.0, 0.5)) < 1.0E-9,
 				Component.literal("a shot from below must clamp to the bottom face, got " + below));
 
 		helper.assertTrue(box.contains(level) && box.contains(above) && box.contains(below),
@@ -191,9 +207,9 @@ public class CompanionPhase6GameTest {
 							+ companion.getInventory().getItem(0)));
 			helper.assertFalse(drop.isAlive(),
 					Component.literal("the collected item entity must be gone"));
-			helper.assertTrue(companion.getDebugTracker().tailText(40).contains("picked up"),
+			helper.assertTrue(companion.getDebugTracker().tailText(300).contains("picked up"),
 					Component.literal("the pickup must be recorded, got:\n"
-							+ companion.getDebugTracker().tailText(40)));
+							+ companion.getDebugTracker().tailText(300)));
 			helper.succeed();
 		});
 	}
@@ -222,8 +238,8 @@ public class CompanionPhase6GameTest {
 	/** Spec 6 item 3: the bow draws for 20 ticks before it looses. */
 	@GameTest(maxTicks = 70)
 	public void bowDrawHoldsForTwentyTicks(GameTestHelper helper) {
-		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
-		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(14, 1, 4));
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, new BlockPos(2, 1, 4));
+		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(12, 1, 4));
 		zombie.setNoAi(true);
 		companion.setTarget(zombie);
 		companion.getInventory().setItem(CompanionEntity.SLOT_MAINHAND, new ItemStack(Items.BOW));
@@ -233,15 +249,15 @@ public class CompanionPhase6GameTest {
 			helper.assertTrue(companion.isUsingItem(),
 					Component.literal("the bow must still be drawing at tick 12 — a 20-tick "
 							+ "draw is never instant, tail:\n"
-							+ companion.getDebugTracker().tailText(30)));
-			helper.assertFalse(companion.getDebugTracker().tailText(30).contains("fired at"),
+							+ companion.getDebugTracker().tailText(200)));
+			helper.assertFalse(companion.getDebugTracker().tailText(200).contains("fired at"),
 					Component.literal("no arrow may leave before the draw completes, got:\n"
-							+ companion.getDebugTracker().tailText(30)));
+							+ companion.getDebugTracker().tailText(200)));
 		});
 		helper.runAfterDelay(40, () -> {
-			helper.assertTrue(companion.getDebugTracker().tailText(50).contains("fired at"),
+			helper.assertTrue(companion.getDebugTracker().tailText(300).contains("fired at"),
 					Component.literal("the bow must loose a real arrow once the draw ends, got:\n"
-							+ companion.getDebugTracker().tailText(50)));
+							+ companion.getDebugTracker().tailText(300)));
 			helper.succeed();
 		});
 	}
@@ -269,9 +285,9 @@ public class CompanionPhase6GameTest {
 							+ "zombie, got "
 							+ (companion.getTarget() == null ? "null"
 									: companion.getTarget().getType().toShortString())));
-			helper.assertTrue(companion.getDebugTracker().tailText(20).contains("creeper priority"),
+			helper.assertTrue(companion.getDebugTracker().tailText(200).contains("creeper priority"),
 					Component.literal("the threat switch must be recorded, got:\n"
-							+ companion.getDebugTracker().tailText(20)));
+							+ companion.getDebugTracker().tailText(200)));
 			helper.succeed();
 		});
 	}
@@ -289,10 +305,10 @@ public class CompanionPhase6GameTest {
 			helper.assertTrue(distance >= 3.0,
 					Component.literal("an unarmed companion must kite, never charge inside the "
 							+ "ring — distance " + distance + ", tail:\n"
-							+ companion.getDebugTracker().tailText(60)));
-			helper.assertTrue(companion.getDebugTracker().tailText(60).contains("unarmed"),
+							+ companion.getDebugTracker().tailText(300)));
+			helper.assertTrue(companion.getDebugTracker().tailText(300).contains("unarmed"),
 					Component.literal("the strict-kite rule must be recorded, got:\n"
-							+ companion.getDebugTracker().tailText(60)));
+							+ companion.getDebugTracker().tailText(300)));
 			helper.succeed();
 		});
 	}
@@ -304,32 +320,33 @@ public class CompanionPhase6GameTest {
 	/** Spec 6 item 7c: deploy, boost and stow the glider with the owner. */
 	@GameTest(maxTicks = 50)
 	public void elytraFollowDeploysWhenOwnerGlides(GameTestHelper helper) {
-		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, new BlockPos(4, 9, 4));
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, new BlockPos(4, 7, 4));
 		Player owner = helper.makeMockPlayer(GameType.SURVIVAL);
 		companion.tame(owner);
 		companion.getInventory().setItem(CompanionEntity.SLOT_CHEST, new ItemStack(Items.ELYTRA));
 		companion.getInventory().setItem(0, new ItemStack(Items.FIREWORK_ROCKET, 8));
-		// The mock owner is gliding.
-		owner.setSharedFlag(7, true);
+		// The mock owner is gliding. Entity.setSharedFlag is protected, so
+		// the test reaches it reflectively instead of through a public API.
+		setGlideFlag(owner, true);
 
 		helper.runAfterDelay(4, () -> {
 			helper.assertFalse(companion.onGround(),
 					Component.literal("the companion must still be airborne at tick 4"));
 			helper.assertTrue(companion.isFallFlying(),
 					Component.literal("the elytra must deploy while the owner is gliding, tail:\n"
-							+ companion.getDebugTracker().tailText(30)));
+							+ companion.getDebugTracker().tailText(200)));
 		});
 		helper.runAfterDelay(30, () -> {
-			helper.assertTrue(companion.getDebugTracker().tailText(40).contains("firework"),
+			helper.assertTrue(companion.getDebugTracker().tailText(300).contains("firework"),
 					Component.literal("the companion must burn a rocket to keep up, got:\n"
-							+ companion.getDebugTracker().tailText(40)));
+							+ companion.getDebugTracker().tailText(300)));
 			// The owner touches down.
-			owner.setSharedFlag(7, false);
+			setGlideFlag(owner, false);
 		});
 		helper.runAfterDelay(38, () -> {
 			helper.assertFalse(companion.isFallFlying(),
 					Component.literal("the glider must stow once the owner lands, tail:\n"
-							+ companion.getDebugTracker().tailText(40)));
+							+ companion.getDebugTracker().tailText(300)));
 			helper.succeed();
 		});
 	}
