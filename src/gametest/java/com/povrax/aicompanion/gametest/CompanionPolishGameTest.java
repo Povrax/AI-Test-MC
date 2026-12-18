@@ -210,7 +210,10 @@ public class CompanionPolishGameTest {
 		// still in the air — and inside the 10-tick urgent window — for
 		// the whole assertion period.
 		AbstractArrow arrow = helper.spawn(EntityTypes.ARROW, new BlockPos(6, 2, 4));
-		arrow.setDeltaMovement(-0.15D, 0.0D, 0.0D);
+		// Neutralise arrow gravity: a real shot arcs, but over thirty
+		// ticks a flat spawn drops through the floor and is no longer
+		// "incoming" by the time the shield pass looks.
+		arrow.setDeltaMovement(-0.15D, 0.045D, 0.0D);
 
 		helper.runAfterDelay(30, () -> {
 			String tail = companion.getDebugTracker().tailText(400);
