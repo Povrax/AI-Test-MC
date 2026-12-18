@@ -719,7 +719,8 @@ public class CompanionCombatGoal extends Goal {
 						(int) Math.round(escapeDir.x * range), 0, (int) Math.round(escapeDir.z * range));
 					boolean moved = this.companion.getNavigation().moveTo(destination.getX(), destination.getY(), destination.getZ(), FLEE_SPEED);
 				System.out.println("[flee-debug] repath tick=" + tick + " dest=" + destination.toShortString()
-						+ " ok=" + moved + " from=" + origin.toShortString());
+						+ " ok=" + moved + " from=" + origin.toShortString()
+						+ " dist=" + String.format("%.2f", this.companion.distanceTo(target)));
 				if (moved) {
 					reached = true;
 					if (tick - this.lastModeRecordTick >= MODE_RECORD_INTERVAL) {
@@ -1018,6 +1019,7 @@ public class CompanionCombatGoal extends Goal {
 	}
 
 	private void raiseShield(InteractionHand hand, CompanionDebugTracker tracker, int tick, String reason) {
+		System.out.println("[shield-debug] tick=" + tick + " reason=" + reason + " distToTarget=" + String.format("%.2f", this.companion.distanceTo(this.companion.getTarget() == null ? this.companion : this.companion.getTarget())));
 		if (!this.companion.isUsingItem()) {
 			this.companion.startUsingItem(hand);
 			tracker.record(tick, "shield", reason);
