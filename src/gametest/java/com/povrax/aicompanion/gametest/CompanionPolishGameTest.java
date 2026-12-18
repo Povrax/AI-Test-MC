@@ -215,16 +215,18 @@ public class CompanionPolishGameTest {
 		// from y=2 lands inside six ticks, long before the shield pass
 		// ever runs. From y=4 it is still inbound at t25.
 		AbstractArrow[] volley = new AbstractArrow[1];
-		helper.runAfterDelay(16, () -> {
-			// Spawn AND launch together: an arrow parked at tick 0 has
-			// already fallen onto the floor and set inGround by the time
-			// the shot is taken, so shoot() only records a velocity the
-			// body never acts on.
-			volley[0] = helper.spawn(EntityTypes.ARROW, new BlockPos(6, 4, 4));
+		helper.runAfterDelay(15, () -> {
+			// Spawn AND launch together, at head height and close enough
+			// that the shot is inside the 10-tick urgent window the
+			// moment it is fired: an arrow parked at tick 0 has already
+			// stuck into the floor by the time the shot is taken, and one
+			// launched from far above scores its impact off the whole
+			// seven-block vertical gap and never reads as urgent.
+			volley[0] = helper.spawn(EntityTypes.ARROW, new BlockPos(3, 2, 4));
 			volley[0].shoot(-1.0D, 0.15D, 0.0D, 0.35F, 0.0F);
 		});
 
-		helper.runAfterDelay(25, () -> {
+		helper.runAfterDelay(20, () -> {
 			String tail = companion.getDebugTracker().tailText(400);
 			AbstractArrow shot = volley[0];
 			int arrowsNearby = helper.getLevel().getEntitiesOfClass(AbstractArrow.class,
