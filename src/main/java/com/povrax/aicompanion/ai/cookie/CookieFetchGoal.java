@@ -49,7 +49,7 @@ public final class CookieFetchGoal extends Goal {
 
 	@Override
 	public boolean canUse() {
-		if (this.companion.isOrderedToSit()) {
+		if (this.companion.isMovementLocked()) {
 			return false;
 		}
 		this.cookie = TestCookie.findNearby(this.companion.level(), this.companion.blockPosition(),

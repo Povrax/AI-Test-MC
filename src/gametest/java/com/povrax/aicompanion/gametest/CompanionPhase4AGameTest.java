@@ -245,23 +245,41 @@ public class CompanionPhase4AGameTest {
 		});
 	}
 
-	/** The Follow/Stay payload toggles the order for the owner only (spec 4A item 2). */
+	/**
+	 * The Follow/Stay payload toggles the MOVEMENT STANCE for the owner
+	 * only (spec 4A item 2 + Phase 6 spec 6 item 1). Sitting is a
+	 * separate right-click order that forces STAY, and switching back to
+	 * FOLLOW from a seated hold stands the companion up.
+	 */
 	@GameTest
 	public void followTogglePayloadSwitchesOrder(GameTestHelper helper) {
 		CompanionEntity companion = helper.spawnWithNoFreeWill(ModEntities.COMPANION, SPAWN_POS);
 		Player owner = helper.makeMockPlayer(GameType.SURVIVAL);
 		companion.tame(owner);
 
-		helper.assertFalse(companion.isOrderedToSit(), "the companion starts following");
+		helper.assertFalse(companion.isStanceStay(), "the companion starts following");
+		helper.assertFalse(companion.isMovementLocked(), "nothing holds the companion yet");
 		CompanionNetwork.handleToggleFollow(owner, companion.getId());
-		helper.assertTrue(companion.isOrderedToSit(), "the owner's toggle must switch to stay");
+		helper.assertTrue(companion.isStanceStay(), "the owner's toggle must switch to stay");
+		helper.assertTrue(companion.isMovementLocked(), "STAY must lock movement");
 		CompanionNetwork.handleToggleFollow(owner, companion.getId());
-		helper.assertFalse(companion.isOrderedToSit(), "the owner's toggle must switch back to follow");
+		helper.assertFalse(companion.isStanceStay(), "the owner's toggle must switch back to follow");
+		helper.assertFalse(companion.isMovementLocked(), "FOLLOW must release the hold");
+
+		// Seated: the hold order reads STAY and walking is impossible.
+		companion.setOrderedToSit(true);
+		helper.assertTrue(companion.isStanceStay(), "sitting must force the STAY stance");
+		helper.assertTrue(companion.isMovementLocked(), "a seated companion can never walk");
+		// Toggling back to FOLLOW from a seated hold stands it up (spec 6 item 1).
+		CompanionNetwork.handleToggleFollow(owner, companion.getId());
+		helper.assertFalse(companion.isOrderedToSit(), "switching to FOLLOW must stand the companion up");
+		helper.assertFalse(companion.isStanceStay(), "the stance must read FOLLOW after standing");
 
 		companion.setOrderedToSit(true);
 		Player stranger = helper.makeMockPlayer(GameType.SURVIVAL);
 		CompanionNetwork.handleToggleFollow(stranger, companion.getId());
 		helper.assertTrue(companion.isOrderedToSit(), "a non-owner must not toggle the order");
+		helper.assertTrue(companion.isStanceStay(), "a non-owner must not touch the stance");
 		helper.succeed();
 	}
 }

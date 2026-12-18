@@ -134,7 +134,7 @@ public final class CompanionLocomotion {
 
 	public void tick(CompanionEntity companion) {
 		try {
-			if (!companion.isAlive() || companion.isOrderedToSit()) {
+			if (!companion.isAlive() || companion.isMovementLocked()) {
 				this.airBoostTicks = 0;
 				this.wasNarrow = false;
 				this.awaitingLanding = false;

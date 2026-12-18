@@ -9,8 +9,10 @@ import com.povrax.aicompanion.ai.combat.CompanionCombatGoal;
 import com.povrax.aicompanion.ai.cookie.CookieFetchGoal;
 import com.povrax.aicompanion.ai.cookie.TestCookie;
 import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
+import com.povrax.aicompanion.ai.equipment.GearScoring;
 import com.povrax.aicompanion.ai.follow.CompanionFollowGoal;
 import com.povrax.aicompanion.ai.follow.CompanionTemptGoal;
+import com.povrax.aicompanion.ai.follow.StanceStrollGoal;
 import com.povrax.aicompanion.ai.locomotion.CompanionLocomotion;
 import com.povrax.aicompanion.ai.locomotion.HazardScanner;
 import com.povrax.aicompanion.ai.locomotion.ParkourRoute;
@@ -48,6 +50,7 @@ import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.SpawnGroupData;
 import net.minecraft.world.entity.TamableAnimal;
@@ -67,13 +70,13 @@ import net.minecraft.world.entity.ai.goal.target.OwnerHurtByTargetGoal;
 import net.minecraft.world.entity.ai.goal.target.OwnerHurtTargetGoal;
 import net.minecraft.world.entity.ai.goal.RandomLookAroundGoal;
 import net.minecraft.world.entity.ai.goal.SitWhenOrderedToGoal;
-import net.minecraft.world.entity.ai.goal.WaterAvoidingRandomStrollGoal;
 import net.minecraft.world.entity.ai.goal.target.NearestAttackableTargetGoal;
 import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.SpawnEggItem;
 import net.minecraft.world.item.component.Consumable;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
@@ -90,9 +93,24 @@ import net.minecraft.world.phys.Vec3;
 public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvider<CompanionMenu.Data> {
 	/** Backpack rows: 27 main storage slots (spec item 8). */
 	public static final int BACKPACK_SIZE = 27;
-	/** Combat stance constants (spec 5A item 4). */
+	/**
+	 * Combat stance constants (spec 5A item 4 + Phase 6 spec 6 item 1).
+	 * The value order is also the GUI cycle order:
+	 * {@code PASSIVE -> NEUTRAL -> AGGRESSIVE -> PASSIVE}.
+	 */
 	public static final int COMBAT_MODE_AGGRESSIVE = 0;
-	public static final int COMBAT_MODE_PASSIVE = 1;
+	public static final int COMBAT_MODE_NEUTRAL = 1;
+	public static final int COMBAT_MODE_PASSIVE = 2;
+	/** Number of combat modes cycled by the GUI button (spec 6 item 1). */
+	public static final int COMBAT_MODE_COUNT = 3;
+	/** Movement stance: chase the owner (spec 6 item 1). */
+	public static final int STANCE_FOLLOW = 0;
+	/** Movement stance: hold position — no walking, no following (spec 6 item 1). */
+	public static final int STANCE_STAY = 1;
+	/** GUI setting id: ground-item pickup toggle (spec 6 item 2). */
+	public static final int SETTING_PICKUP = 0;
+	/** GUI setting id: best-gear auto-equip toggle (spec 6 item 2). */
+	public static final int SETTING_AUTO_EQUIP = 1;
 	/** Inventory slot indices inside the 33-slot companion container (spec item 8). */
 	public static final int SLOT_HEAD = 27;
 	public static final int SLOT_CHEST = 28;
@@ -119,9 +137,18 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 			CompanionEntity.class, EntityDataSerializers.FLOAT);
 	private static final EntityDataAccessor<Float> DATA_FOOD_EXHAUSTION = SynchedEntityData.defineId(
 			CompanionEntity.class, EntityDataSerializers.FLOAT);
-	/** Phase 5 (spec 5A item 4): synced combat stance — 0 aggressive, 1 passive. */
+	/** Phase 5 (spec 5A item 4) + Phase 6 (spec 6 item 1): synced combat stance. */
 	private static final EntityDataAccessor<Integer> DATA_COMBAT_MODE = SynchedEntityData.defineId(
 			CompanionEntity.class, EntityDataSerializers.INT);
+	/** Phase 6 (spec 6 item 1): synced movement stance — follow / stay. */
+	private static final EntityDataAccessor<Integer> DATA_MOVEMENT_STANCE = SynchedEntityData.defineId(
+			CompanionEntity.class, EntityDataSerializers.INT);
+	/** Phase 6 (spec 6 item 2): synced ground-pickup toggle. */
+	private static final EntityDataAccessor<Boolean> DATA_PICKUP_ENABLED = SynchedEntityData.defineId(
+			CompanionEntity.class, EntityDataSerializers.BOOLEAN);
+	/** Phase 6 (spec 6 item 2): synced best-gear auto-equip toggle. */
+	private static final EntityDataAccessor<Boolean> DATA_AUTO_EQUIP = SynchedEntityData.defineId(
+			CompanionEntity.class, EntityDataSerializers.BOOLEAN);
 
 	/** Client-side animation state, restarted whenever {@link #getEmoteSerial()} changes. */
 	public final AnimationState emoteAnimationState = new AnimationState();
@@ -140,6 +167,16 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 
 	/** Earliest tick a new parkour plan may be attempted after a failure. */
 	private int parkourRetryUntil;
+
+	/**
+	 * Phase 6 (spec 6 item 1): tick of the last blow this companion took
+	 * from a living attacker. NEUTRAL stance keeps fighting that attacker
+	 * while it is alive and still hunting us.
+	 */
+	private int lastThreatHitTick = -1000;
+
+	/** Phase 6 (spec 6 item 2): tick of the most recent auto-equip sweep. */
+	private int lastAutoEquipTick;
 
 	/**
 	 * Persistent 33-slot companion inventory (spec item 8): 27 backpack,
@@ -199,9 +236,25 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		return this.tickCount <= this.combatEngagedUntil;
 	}
 
-	/** Synced combat stance (spec 5A item 4): true = passive, no auto-targeting. */
+	/**
+	 * Synced combat stance (spec 5A item 4 + Phase 6 spec 6 item 1):
+	 * true = PASSIVE, the companion never starts or continues a fight.
+	 */
 	public boolean isPassive() {
 		return this.entityData.get(DATA_COMBAT_MODE) == COMBAT_MODE_PASSIVE;
+	}
+
+	/**
+	 * Phase 6 (spec 6 item 1): true = NEUTRAL — the companion only ever
+	 * fights back at whatever is currently attacking it or its owner.
+	 */
+	public boolean isNeutral() {
+		return this.entityData.get(DATA_COMBAT_MODE) == COMBAT_MODE_NEUTRAL;
+	}
+
+	/** Phase 6 (spec 6 item 1): true = AGGRESSIVE — hunts monsters on sight. */
+	public boolean isAggressive() {
+		return this.entityData.get(DATA_COMBAT_MODE) == COMBAT_MODE_AGGRESSIVE;
 	}
 
 	public int getCombatMode() {
@@ -210,7 +263,136 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 
 	/** Sets the synced stance; {@code mode} is a {@code COMBAT_MODE_*} constant. */
 	public void setCombatMode(int mode) {
+		if (mode < 0 || mode >= COMBAT_MODE_COUNT) {
+			return;
+		}
 		this.entityData.set(DATA_COMBAT_MODE, mode);
+		if (mode == COMBAT_MODE_PASSIVE) {
+			// Standing down immediately drops the fight (spec 6 item 1).
+			this.setTarget(null);
+		}
+	}
+
+	/**
+	 * Next stance in the GUI cycle: PASSIVE &rarr; NEUTRAL &rarr;
+	 * AGGRESSIVE &rarr; PASSIVE (spec 6 item 1).
+	 */
+	public int nextCombatMode() {
+		return (this.getCombatMode() + 1) % COMBAT_MODE_COUNT;
+	}
+
+	// ------------------------------------------------------------------
+	// Movement stance (Phase 6 spec 6 item 1)
+	// ------------------------------------------------------------------
+
+	/** Synced movement stance: {@link #STANCE_FOLLOW} or {@link #STANCE_STAY}. */
+	public int getStance() {
+		return this.entityData.get(DATA_MOVEMENT_STANCE);
+	}
+
+	/** True while the companion was ordered to hold its position. */
+	public boolean isStanceStay() {
+		return this.getStance() == STANCE_STAY;
+	}
+
+	/**
+	 * Sets the movement stance. Moving into {@link #STANCE_STAY} cancels
+	 * navigation and any in-flight parkour route so the companion stops
+	 * where it stands (spec 6 item 1).
+	 */
+	public void setStance(int stance) {
+		int clamped = stance == STANCE_STAY ? STANCE_STAY : STANCE_FOLLOW;
+		if (this.getStance() == clamped) {
+			return;
+		}
+		this.entityData.set(DATA_MOVEMENT_STANCE, clamped);
+		if (this.level().isClientSide()) {
+			return;
+		}
+		if (clamped == STANCE_FOLLOW && this.isOrderedToSit()) {
+			// Resuming FOLLOW from a seated hold stands the companion up
+			// first — sitting and walking are mutually exclusive (spec 6 item 1).
+			this.setOrderedToSit(false);
+			return;
+		}
+		if (clamped == STANCE_STAY) {
+			this.getNavigation().stop();
+			this.setParkourRoute(null);
+			this.jumping = false;
+		}
+	}
+
+	/**
+	 * True when no walking goal may run: the companion is either seated
+	 * ({@link #isOrderedToSit()}) or holding a STAY stance (spec 6 item 1).
+	 * Sit/stand still wins over stance so the two can never disagree.
+	 */
+	public boolean isMovementLocked() {
+		return this.isOrderedToSit() || this.isStanceStay();
+	}
+
+	// ------------------------------------------------------------------
+	// GUI toggles (Phase 6 spec 6 item 2)
+	// ------------------------------------------------------------------
+
+	/** Ground-item pickup toggle (spec 6 item 2). */
+	public boolean isPickupEnabled() {
+		return this.entityData.get(DATA_PICKUP_ENABLED);
+	}
+
+	public void setPickupEnabled(boolean enabled) {
+		this.entityData.set(DATA_PICKUP_ENABLED, enabled);
+	}
+
+	/** Best-gear auto-equip toggle (spec 6 item 2). */
+	public boolean isAutoEquipEnabled() {
+		return this.entityData.get(DATA_AUTO_EQUIP);
+	}
+
+	public void setAutoEquipEnabled(boolean enabled) {
+		this.entityData.set(DATA_AUTO_EQUIP, enabled);
+	}
+
+	/**
+	 * Flips a {@code SETTING_*} toggle from the GUI packet and reports the
+	 * new state so the client can confirm it immediately (spec 6 item 2).
+	 */
+	public boolean toggleSetting(int setting) {
+		if (setting == SETTING_PICKUP) {
+			boolean next = !this.isPickupEnabled();
+			this.setPickupEnabled(next);
+			return next;
+		}
+		if (setting == SETTING_AUTO_EQUIP) {
+			boolean next = !this.isAutoEquipEnabled();
+			this.setAutoEquipEnabled(next);
+			return next;
+		}
+		return false;
+	}
+
+	/**
+	 * NEUTRAL-stance threat test (spec 6 item 1): the target must still be
+	 * hunting this companion, hunting its owner, or have struck one of us
+	 * recently. Once the threat is neutralised (dead or no longer
+	 * interested) the target is dropped and the companion stands down.
+	 */
+	public boolean isNeutralThreat(LivingEntity target) {
+		if (target == null || !target.isAlive()) {
+			return false;
+		}
+		if (target == this) {
+			return false;
+		}
+		LivingEntity owner = this.getOwner();
+		LivingEntity hunted = target instanceof Mob mob ? mob.getTarget() : null;
+		if (hunted == this || (owner != null && hunted == owner)) {
+			return true;
+		}
+		if (target == this.getLastHurtByMob() && this.tickCount - this.lastThreatHitTick <= 100) {
+			return true;
+		}
+		return owner != null && target == owner.getLastHurtByMob();
 	}
 
 	/**
@@ -328,7 +510,8 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		this.goalSelector.addGoal(3, new CookieFetchGoal(this));
 		this.goalSelector.addGoal(3, new CompanionTemptGoal(this));
 		this.goalSelector.addGoal(4, new CompanionFollowGoal(this, 3.5F, 2.0F));
-		this.goalSelector.addGoal(6, new WaterAvoidingRandomStrollGoal(this, 1.0));
+		// Phase 6 (spec 6 item 1): the stroll goal honours sitting + STAY.
+		this.goalSelector.addGoal(6, new StanceStrollGoal(this, 1.0));
 		this.goalSelector.addGoal(7, new LookAtPlayerGoal(this, Player.class, 8.0F));
 		this.goalSelector.addGoal(8, new RandomLookAroundGoal(this));
 
@@ -364,11 +547,22 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 						&& !CompanionEntity.this.isFriendlyProtected(this.mob.getLastHurtByMob());
 			}
 		}.setAlertOthers());
-		// Phase 5 (spec 5A item 4): passive mode stands every selector down.
+		// Phase 5 (spec 5A item 4) + Phase 6 (spec 6 item 1): only the
+		// AGGRESSIVE stance auto-targets monsters on sight — PASSIVE never
+		// fights and NEUTRAL only ever retaliates through the goals above.
 		this.targetSelector.addGoal(4, new NearestAttackableTargetGoal<>(this, Monster.class, true, true) {
 			@Override
 			public boolean canUse() {
-				return !CompanionEntity.this.isPassive() && super.canUse();
+				return CompanionEntity.this.isAggressive() && super.canUse();
+			}
+
+			@Override
+			public boolean canContinueToUse() {
+				// NEUTRAL drops an acquired monster the moment it is no
+				// longer hunting us or our owner (spec 6 item 1).
+				return super.canContinueToUse()
+						&& (CompanionEntity.this.isAggressive()
+							|| CompanionEntity.this.isNeutralThreat(CompanionEntity.this.getTarget()));
 			}
 		});
 	}
@@ -448,6 +642,9 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		builder.define(DATA_EMOTE_TICKS, 0);
 		builder.define(DATA_EMOTE_SERIAL, 0);
 		builder.define(DATA_COMBAT_MODE, COMBAT_MODE_AGGRESSIVE);
+		builder.define(DATA_MOVEMENT_STANCE, STANCE_FOLLOW);
+		builder.define(DATA_PICKUP_ENABLED, Boolean.TRUE);
+		builder.define(DATA_AUTO_EQUIP, Boolean.TRUE);
 		builder.define(DATA_LAST_REPLY, Optional.empty());
 		builder.define(DATA_FOOD_LEVEL, 20);
 		builder.define(DATA_FOOD_SATURATION, 5.0F);
@@ -530,7 +727,13 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		if (this.isOrderedToSit()) {
 			this.jumping = false;
 			this.getNavigation().stop();
+			// Phase 6 (spec 6 item 1): sitting is a hold order — the GUI
+			// button must read "Stay" while the companion is seated.
+			this.entityData.set(DATA_MOVEMENT_STANCE, STANCE_STAY);
 		} else {
+			// Standing up always restores FOLLOW (spec 6 item 1) so the
+			// companion resumes chasing the owner without a GUI round-trip.
+			this.entityData.set(DATA_MOVEMENT_STANCE, STANCE_FOLLOW);
 			// Standing up always cancels the running emote (spec item 1):
 			// a lingering SIT_DOWN would keep driving the seated pose.
 			this.stopEmote();
@@ -795,7 +998,9 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 				if (this.isConsuming() && this.tickCount % 4 == 0) {
 					this.playConsumeTickEffects();
 				}
+				this.tickStanceAndMode();
 				this.pickupGroundItems();
+				this.tickAutoEquip();
 				this.locomotion.tick(this);
 				this.debugTracker.finalizeTick(this);
 			}
@@ -807,12 +1012,58 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	}
 
 	/**
+	 * Phase 6 (spec 6 item 1): central stance / mode enforcement, run once
+	 * per server tick.
+	 *
+	 * <ul>
+	 *   <li><b>NEUTRAL</b> drops a target the moment it stops being a live
+	 *       threat (dead, or no longer hunting this companion / its owner).</li>
+	 *   <li><b>STAY</b> (or a seated companion) cancels navigation so the
+	 *       hold order can never be undone by an already-running goal.</li>
+	 * </ul>
+	 */
+	private void tickStanceAndMode() {
+		if (this.isNeutral()) {
+			LivingEntity target = this.getTarget();
+			if (target != null && !this.isNeutralThreat(target)) {
+				this.setTarget(null);
+			}
+		}
+		if (this.isMovementLocked() && !this.isSeated()) {
+			this.getNavigation().stop();
+			this.setParkourRoute(null);
+		}
+	}
+
+	/**
+	 * Phase 6 (spec 6 item 2): the AUTO-EQUIP sweep. While enabled and not
+	 * locked in a fight the companion continuously re-evaluates the whole
+	 * inventory and wears the objectively best gear it owns (vanilla
+	 * attribute stats + enchantment scoring). Skipped while combat is
+	 * running so it can never fight the combat goal over the main hand.
+	 */
+	private void tickAutoEquip() {
+		if (!this.isAutoEquipEnabled() || this.isCombatEngaged()) {
+			return;
+		}
+		if (this.tickCount - this.lastAutoEquipTick < 10) {
+			return;
+		}
+		this.lastAutoEquipTick = this.tickCount;
+		this.autoEquipBestGear();
+	}
+
+	/**
 	 * Ground pickup (spec 3B item 3): collects nearby {@link ItemEntity}
 	 * drops into the 33-slot inventory once their pickup delay has expired
 	 * ({@code !itemEntity.hasPickUpDelay()}). TestCookie drops stay on the
 	 * ground — they belong to the fetch goal.
 	 */
 	private void pickupGroundItems() {
+		// Phase 6 (spec 6 item 2): PICKUP OFF leaves every drop untouched.
+		if (!this.isPickupEnabled()) {
+			return;
+		}
 		AABB box = this.getBoundingBox().inflate(PICKUP_RADIUS);
 		for (ItemEntity item : this.level().getEntitiesOfClass(ItemEntity.class, box)) {
 			if (!item.isAlive() || item.hasPickUpDelay()) {
@@ -830,6 +1081,11 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 				continue;
 			}
 			stack.shrink(added);
+			// Spec 6 item 2: audible pickup + the vanilla client-side
+			// item-fly packet (ClientboundTakeItemEntityPacket) so the
+			// drop visibly sails into the companion instead of vanishing.
+			this.playSound(SoundEvents.ITEM_PICKUP, 0.2F, 1.0F);
+			this.take(item, added);
 			if (stack.isEmpty()) {
 				item.discard();
 			}
@@ -850,6 +1106,15 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	@Override
 	public InteractionResult mobInteract(Player player, InteractionHand hand) {
 		ItemStack itemStack = player.getItemInHand(hand);
+		if (itemStack.getItem() instanceof SpawnEggItem) {
+			// Phase 6 (spec 6 item 7a): vanilla
+			// Mob#checkAndHandleImportantInteractions spawns a glitched
+			// miniature offspring when a spawn egg is used on an existing
+			// mob of the same type. Consume the interaction here instead —
+			// the egg never creates a baby companion.
+			return this.level().isClientSide()
+					? InteractionResult.SUCCESS : InteractionResult.SUCCESS_SERVER;
+		}
 		if (this.isTame()) {
 			if (this.isFood(itemStack) && this.getHealth() < this.getMaxHealth()) {
 				this.feed(player, hand, itemStack, 2.0F, 2.0F);
@@ -919,8 +1184,16 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		boolean result = super.hurtServer(level, source, damage);
 		if (result) {
 			// Hunger (spec item 9): trading blows burns exhaustion.
-			this.foodData.addExhaustion(0.1F);
-			String attacker = source.getEntity() != null
+				this.foodData.addExhaustion(0.1F);
+				// Phase 6 (spec 6 item 1): remember who is hurting us so
+				// NEUTRAL stance keeps the fight alive until it is over.
+				if (source.getEntity() instanceof LivingEntity livingAttacker) {
+					this.lastThreatHitTick = this.tickCount;
+					if (this.isNeutral() && this.getTarget() == null) {
+						this.setTarget(livingAttacker);
+					}
+				}
+				String attacker = source.getEntity() != null
 					? source.getEntity().getName().getString()
 					: (source.getDirectEntity() != null
 							? source.getDirectEntity().getClass().getSimpleName()
@@ -1106,6 +1379,77 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		if (amount != 0.0) {
 			instance.addTransientModifier(new AttributeModifier(id, amount, AttributeModifier.Operation.ADD_VALUE));
 		}
+	}
+
+	/**
+	 * Phase 6 (spec 6 item 2): the AUTO-EQUIP sweep. Walks every armor
+	 * slot and the main hand, scores all 33 inventory stacks with
+	 * {@link com.povrax.aicompanion.ai.equipment.GearScoring} (vanilla
+	 * attribute stats + enchantment weights + the Sword &gt; Axe &gt; Mace
+	 * &gt; Trident &gt; Pickaxe class order) and swaps in anything
+	 * objectively better. The equipped elytra is never swapped out of the
+	 * chest slot — that slot is the owner's glide choice (spec 6 item 7c).
+	 */
+	private void autoEquipBestGear() {
+		SimpleContainer inv = this.inventory;
+		EquipmentSlot[] armorSlots = {
+				EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
+		};
+		int[] armorSlotIds = { SLOT_HEAD, SLOT_CHEST, SLOT_LEGS, SLOT_FEET };
+		for (int index = 0; index < armorSlots.length; index++) {
+			int target = armorSlotIds[index];
+			ItemStack current = inv.getItem(target);
+			if (armorSlots[index] == EquipmentSlot.CHEST && current.has(DataComponents.GLIDER)) {
+				// Elytra stays put (spec 6 item 7c).
+				continue;
+			}
+			double currentScore = GearScoring.armorScore(current, armorSlots[index]);
+			int best = -1;
+			double bestScore = currentScore;
+			for (int slot = 0; slot < INVENTORY_SIZE; slot++) {
+				if (slot == target || (slot >= SLOT_HEAD && slot <= SLOT_FEET)) {
+					continue;
+				}
+				double score = GearScoring.armorScore(inv.getItem(slot), armorSlots[index]);
+				if (score > bestScore) {
+					bestScore = score;
+					best = slot;
+				}
+			}
+			if (best >= 0) {
+				ItemStack displaced = inv.getItem(target);
+				inv.setItem(target, inv.getItem(best));
+				inv.setItem(best, displaced);
+				this.debugTracker.record(this.tickCount, "equip",
+						"auto-equipped " + inv.getItem(target).getHoverName().getString()
+								+ " (" + Math.round(bestScore * 10.0) / 10.0 + ")");
+			}
+		}
+		// Main hand: highest-tier melee weapon, then damage, then enchants.
+		double currentMelee = GearScoring.meleeScore(inv.getItem(SLOT_MAINHAND));
+		int bestHand = -1;
+		double bestHandScore = currentMelee;
+		for (int slot = 0; slot < INVENTORY_SIZE; slot++) {
+			if (slot == SLOT_MAINHAND || (slot >= SLOT_HEAD && slot <= SLOT_FEET)) {
+				continue;
+			}
+			double score = GearScoring.meleeScore(inv.getItem(slot));
+			if (score > bestHandScore) {
+				bestHandScore = score;
+				bestHand = slot;
+			}
+		}
+		if (bestHand >= 0) {
+			ItemStack displaced = inv.getItem(SLOT_MAINHAND);
+			inv.setItem(SLOT_MAINHAND, inv.getItem(bestHand));
+			inv.setItem(bestHand, displaced);
+			this.debugTracker.record(this.tickCount, "equip",
+					"auto-equipped weapon " + inv.getItem(SLOT_MAINHAND).getHoverName().getString()
+							+ " (" + Math.round(bestHandScore * 10.0) / 10.0 + ")");
+		}
+		// Belt and braces: make sure the native equipment slots mirror the
+		// container even if a SimpleContainer path skipped setChanged().
+		this.syncEquipmentFromInventory();
 	}
 
 	// ------------------------------------------------------------------

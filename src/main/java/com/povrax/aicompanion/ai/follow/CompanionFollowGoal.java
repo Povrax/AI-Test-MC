@@ -54,7 +54,9 @@ public class CompanionFollowGoal extends Goal {
 	@Override
 	public boolean canUse() {
 		LivingEntity owner = this.companion.getOwner();
-		if (owner == null || this.companion.isOrderedToSit()) {
+		// Phase 6 (spec 6 item 1): sitting AND the STAY stance both hard-stop
+		// following — a hold order can never be overridden by this goal.
+		if (owner == null || this.companion.isMovementLocked()) {
 			return false;
 		}
 		if (this.companion.unableToMoveToOwner()) {
@@ -74,9 +76,9 @@ public class CompanionFollowGoal extends Goal {
 		if (this.owner == null || this.companion.unableToMoveToOwner()) {
 			return false;
 		}
-		if (this.companion.isOrderedToSit()) {
-			// Strict sit/stand sync (spec item 1): a seated companion
-			// NEVER follows, even mid-route.
+		if (this.companion.isMovementLocked()) {
+			// Strict hold-order sync (spec item 1 + Phase 6 spec 6 item 1):
+			// a seated or STAY-ordered companion NEVER follows, even mid-route.
 			return false;
 		}
 		if (this.companion.getParkourRoute() != null) {
@@ -112,6 +114,18 @@ public class CompanionFollowGoal extends Goal {
 	public void tick() {
 		LivingEntity owner = this.owner;
 		if (owner == null) {
+			return;
+		}
+		// Phase 6 (spec 6 item 1): the hold order wins over an already
+		// running route — stop dead instead of finishing the path.
+		if (this.companion.isMovementLocked()) {
+			this.navigation.stop();
+			this.companion.setParkourRoute(null);
+			return;
+		}
+		// Phase 6 (spec 6 item 5f): combat focus beats blind following —
+		// never run past a live threat on the way to the owner.
+		if (this.companion.getTarget() != null && this.companion.getTarget().isAlive()) {
 			return;
 		}
 		CompanionDebugTracker tracker = this.companion.getDebugTracker();

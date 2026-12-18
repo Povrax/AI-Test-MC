@@ -46,8 +46,8 @@ public final class CompanionNetwork {
 
 	/**
 	 * Client → server: toggles the companion's follow/stay order from the
-	 * GUI button (spec 4A item 2). The server verifies ownership before
-	 * flipping {@code isOrderedToSit()}.
+	 * GUI button (spec 4A item 2 + Phase 6 spec 6 item 1). The server
+	 * verifies ownership before flipping the FOLLOW/STAY movement stance.
 	 */
 	public record ToggleFollowPayload(int entityId) implements CustomPacketPayload {
 		public static final CustomPacketPayload.Type<ToggleFollowPayload> TYPE = new CustomPacketPayload.Type<>(
@@ -72,6 +72,29 @@ public final class CompanionNetwork {
 		public static final StreamCodec<RegistryFriendlyByteBuf, ToggleCombatModePayload> CODEC = StreamCodec.composite(
 				net.minecraft.network.codec.ByteBufCodecs.VAR_INT, ToggleCombatModePayload::entityId,
 				ToggleCombatModePayload::new);
+
+		@Override
+		public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+			return TYPE;
+		}
+	}
+
+	/**
+	 * Client → server: flips one of the Phase 6 GUI settings —
+	 * {@code CompanionEntity.SETTING_PICKUP} or
+	 * {@code CompanionEntity.SETTING_AUTO_EQUIP} (spec 6 item 2). The
+	 * server verifies ownership, then the new state travels back to every
+	 * client through the synced entity data.
+	 */
+	public record ToggleSettingPayload(int entityId, int setting) implements CustomPacketPayload {
+		public static final CustomPacketPayload.Type<ToggleSettingPayload> TYPE = new CustomPacketPayload.Type<>(
+				Identifier.fromNamespaceAndPath(AICompanion.MOD_ID, "toggle_setting"));
+		public static final StreamCodec<RegistryFriendlyByteBuf, ToggleSettingPayload> CODEC = StreamCodec.of(
+				(buf, payload) -> {
+					buf.writeVarInt(payload.entityId());
+					buf.writeVarInt(payload.setting());
+				},
+				buf -> new ToggleSettingPayload(buf.readVarInt(), buf.readVarInt()));
 
 		@Override
 		public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
@@ -172,6 +195,7 @@ public final class CompanionNetwork {
 		PayloadTypeRegistry.serverboundPlay().register(DebugTogglePayload.TYPE, DebugTogglePayload.CODEC);
 		PayloadTypeRegistry.serverboundPlay().register(ToggleFollowPayload.TYPE, ToggleFollowPayload.CODEC);
 		PayloadTypeRegistry.serverboundPlay().register(ToggleCombatModePayload.TYPE, ToggleCombatModePayload.CODEC);
+		PayloadTypeRegistry.serverboundPlay().register(ToggleSettingPayload.TYPE, ToggleSettingPayload.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(CompanionStatePayload.TYPE, CompanionStatePayload.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(CompanionReplyPayload.TYPE, CompanionReplyPayload.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(CompanionDebugPayload.TYPE, CompanionDebugPayload.CODEC);
@@ -210,14 +234,27 @@ public final class CompanionNetwork {
 			context.server().execute(() -> handleToggleCombatMode(player, payload.entityId()));
 		});
 
+		ServerPlayNetworking.registerGlobalReceiver(ToggleSettingPayload.TYPE, (payload, context) -> {
+			ServerPlayer player = context.player();
+			if (player == null) {
+				return;
+			}
+			context.server().execute(() -> handleToggleSetting(player, payload.entityId(), payload.setting()));
+		});
+
 		ServerPlayConnectionEvents.DISCONNECT.register((listener, server) ->
 				CompanionDebugSessions.get().remove(listener.player.getUUID()));
 	}
 
 	/**
-	 * Applies a GUI follow/stay toggle (spec 4A item 2): only the owner's
-	 * UUID may flip {@code isOrderedToSit()} on the companion, so a stray
-	 * packet from any other player is ignored.
+	 * Applies the GUI follow/stay toggle (spec 4A item 2 + Phase 6 spec 6
+	 * item 1): only the owner's UUID may flip the movement stance, so a
+	 * stray packet from any other player is ignored.
+	 *
+	 * <p>Phase 6 changed the button's meaning from "sit/stand" to the
+	 * explicit FOLLOW &harr; STAY stance. Switching back to FOLLOW while
+	 * seated stands the companion up ({@link CompanionEntity#setStance}),
+	 * which is exactly the "un-sitting switches back to FOLLOW" rule.
 	 */
 	public static void handleToggleFollow(Player player, int entityId) {
 		if (!(player.level().getEntity(entityId) instanceof CompanionEntity companion)) {
@@ -227,14 +264,17 @@ public final class CompanionNetwork {
 		if (owner == null || !owner.getUUID().equals(player.getUUID())) {
 			return;
 		}
-		companion.setOrderedToSit(!companion.isOrderedToSit());
+		companion.setStance(companion.getStance() == CompanionEntity.STANCE_FOLLOW
+				? CompanionEntity.STANCE_STAY
+				: CompanionEntity.STANCE_FOLLOW);
 	}
 
 	/**
-	 * Applies the GUI combat-stance toggle (spec 5A item 4): only the
-	 * owner may flip {@code DATA_COMBAT_MODE}. Entering PASSIVE drops the
-	 * current target immediately so every gated target selector and the
-	 * combat goal stand down on the next tick.
+	 * Applies the GUI combat-stance toggle (spec 5A item 4 + Phase 6 spec
+	 * 6 item 1): only the owner may move {@code DATA_COMBAT_MODE}, cycling
+	 * PASSIVE &rarr; NEUTRAL &rarr; AGGRESSIVE &rarr; PASSIVE on the
+	 * server so the client can never desync the order. Entering PASSIVE
+	 * drops the current target immediately ({@code setCombatMode}).
 	 */
 	public static void handleToggleCombatMode(Player player, int entityId) {
 		if (!(player.level().getEntity(entityId) instanceof CompanionEntity companion)) {
@@ -244,13 +284,24 @@ public final class CompanionNetwork {
 		if (owner == null || !owner.getUUID().equals(player.getUUID())) {
 			return;
 		}
-		boolean passive = !companion.isPassive();
-		companion.setCombatMode(passive
-				? CompanionEntity.COMBAT_MODE_PASSIVE
-				: CompanionEntity.COMBAT_MODE_AGGRESSIVE);
-		if (passive) {
-			companion.setTarget(null);
+		companion.setCombatMode(companion.nextCombatMode());
+	}
+
+	/**
+	 * Applies a GUI PICKUP / AUTO-EQUIP toggle (Phase 6 spec 6 item 2):
+	 * owner-gated like every other companion control. The new state rides
+	 * back to the client through the synced entity data, so the button
+	 * label updates without closing the screen.
+	 */
+	public static void handleToggleSetting(Player player, int entityId, int setting) {
+		if (!(player.level().getEntity(entityId) instanceof CompanionEntity companion)) {
+			return;
 		}
+		EntityReference<LivingEntity> owner = companion.getOwnerReference();
+		if (owner == null || !owner.getUUID().equals(player.getUUID())) {
+			return;
+		}
+		companion.toggleSetting(setting);
 	}
 
 	/** Pushes the HUD state for a companion to a player when the client can receive it. */

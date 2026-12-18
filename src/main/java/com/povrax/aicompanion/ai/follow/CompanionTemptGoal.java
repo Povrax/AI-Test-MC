@@ -57,7 +57,7 @@ public final class CompanionTemptGoal extends Goal {
 
 	@Override
 	public boolean canUse() {
-		if (this.companion.isOrderedToSit()) {
+		if (this.companion.isMovementLocked()) {
 			return false;
 		}
 		if (!(this.companion.level() instanceof ServerLevel level)) {
@@ -88,7 +88,7 @@ public final class CompanionTemptGoal extends Goal {
 	public boolean canContinueToUse() {
 		return this.player != null
 				&& this.player.isAlive()
-				&& !this.companion.isOrderedToSit()
+				&& !this.companion.isMovementLocked()
 				&& (this.companion.isFood(this.player.getMainHandItem())
 						|| this.companion.isFood(this.player.getOffhandItem()))
 				&& this.companion.distanceToSqr(this.player) <= CONTINUE_RANGE * CONTINUE_RANGE;

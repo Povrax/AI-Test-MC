@@ -165,7 +165,12 @@ public class CompanionCombatGoal extends Goal {
 			return false;
 		}
 		LivingEntity target = this.companion.getTarget();
-		return target != null && target.isAlive();
+		if (target == null || !target.isAlive()) {
+			return false;
+		}
+		// Phase 6 (spec 6 item 1): NEUTRAL only ever fights a live threat —
+		// something that is hunting this companion or its owner right now.
+		return !this.companion.isNeutral() || this.companion.isNeutralThreat(target);
 	}
 
 	@Override
@@ -174,7 +179,10 @@ public class CompanionCombatGoal extends Goal {
 			return false;
 		}
 		LivingEntity target = this.companion.getTarget();
-		return target != null && target.isAlive();
+		if (target == null || !target.isAlive()) {
+			return false;
+		}
+		return !this.companion.isNeutral() || this.companion.isNeutralThreat(target);
 	}
 
 	@Override

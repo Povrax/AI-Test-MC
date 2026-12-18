@@ -226,21 +226,29 @@ public class CompanionPhase5GameTest {
 		zombie.setNoAi(true);
 
 		helper.assertFalse(companion.isPassive(), "the companion starts aggressive");
+		// Phase 6 (spec 6 item 1): AGGRESSIVE -> NEUTRAL -> PASSIVE -> AGGRESSIVE.
 		CompanionNetwork.handleToggleCombatMode(owner, companion.getId());
-		helper.assertTrue(companion.isPassive(), "the owner's toggle must switch to passive");
+		helper.assertTrue(companion.isNeutral(), "the first toggle must reach NEUTRAL");
+		helper.assertFalse(companion.isPassive(), "NEUTRAL is not passive");
 
 		Player stranger = helper.makeMockPlayer(GameType.SURVIVAL);
 		CompanionNetwork.handleToggleCombatMode(stranger, companion.getId());
-		helper.assertTrue(companion.isPassive(), "a non-owner must not toggle the stance");
+		helper.assertTrue(companion.isNeutral(), "a non-owner must not toggle the stance");
 
-		// Passive: the gated NearestAttackableTargetGoal must never fire
-		// (target goal interval ≤ 40 ticks —50 is decisive).
+		// Neither NEUTRAL nor PASSIVE auto-targets: the gated
+		// NearestAttackableTargetGoal must never fire (target goal
+		// interval ≤ 40 ticks — 50 is decisive).
 		helper.runAfterDelay(50, () -> {
 			helper.assertTrue(companion.getTarget() == null,
-					Component.literal("passive must never auto-target, got "
+					Component.literal("NEUTRAL must never auto-target, got "
 							+ companion.getTarget()));
 			CompanionNetwork.handleToggleCombatMode(owner, companion.getId());
-			helper.assertFalse(companion.isPassive(), "the stance must flip back to aggressive");
+			helper.assertTrue(companion.isPassive(), "the second toggle must reach PASSIVE");
+			helper.assertTrue(companion.getTarget() == null,
+					Component.literal("PASSIVE must stand every selector down"));
+			CompanionNetwork.handleToggleCombatMode(owner, companion.getId());
+			helper.assertFalse(companion.isPassive() || companion.isNeutral(),
+					"the third toggle must flip back to aggressive");
 			helper.runAfterDelay(60, () -> {
 				helper.assertTrue(companion.getTarget() == zombie,
 						Component.literal("aggressive must auto-target the zombie, got "
