@@ -108,7 +108,7 @@ public class CompanionPolishGameTest {
 				Component.literal("the sprint-jump forward speed must be the vanilla 0.36, got "
 						+ CompanionLocomotion.BHOP_FORWARD_SPEED));
 
-		CompanionEntity companion = helper.spawnWithNoFreeWill(ModEntities.COMPANION, SPAWN_POS);
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
 
 		// A deliberate jump is never throttled by the speed clamp.
 		helper.assertTrue(Math.abs(CompanionLocomotion.jumpSpeedFor(2, 2.0D) - 0.32D) < 1.0E-9,
@@ -147,17 +147,22 @@ public class CompanionPolishGameTest {
 	/** A lit fuse forbids melee outright and holds the shield up. */
 	@GameTest(maxTicks = 60)
 	public void armedCreeperForbidsMeleeAndHoldsShield(GameTestHelper helper) {
-		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
-		companion.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
-		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(12, 1, 4));
+		// Equip through the INVENTORY: setItemSlot(OFFHAND, ...) is wiped
+		// by auto-equip's syncEquipmentFromInventory() on tick 10, which
+		// leaves shieldHand() null and the fuse without a shield. Every
+		// actor stays inside the 8x8 structure (x 0..7), and the check
+		// runs at t25 — the ignited fuse detonates on t30.
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, new BlockPos(0, 1, 4));
+		companion.getInventory().setItem(CompanionEntity.SLOT_OFFHAND, new ItemStack(Items.SHIELD));
+		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(7, 1, 4));
 		zombie.setNoAi(true);
 		companion.setTarget(zombie);
 
-		Creeper creeper = helper.spawn(EntityTypes.CREEPER, new BlockPos(6, 1, 4));
+		Creeper creeper = helper.spawn(EntityTypes.CREEPER, new BlockPos(4, 1, 4));
 		creeper.setNoAi(true);
 		creeper.ignite();
 
-		helper.runAfterDelay(30, () -> {
+		helper.runAfterDelay(25, () -> {
 			String tail = companion.getDebugTracker().tailText(400);
 			helper.assertTrue(companion.isUsingItem(),
 					Component.literal("the shield must be held while the fuse burns, tail:\n"
@@ -172,16 +177,21 @@ public class CompanionPolishGameTest {
 	/** An inbound arrow re-raises the shield and holds it until it passes. */
 	@GameTest(maxTicks = 40)
 	public void inboundArrowRaisesAndHoldsTheShield(GameTestHelper helper) {
-		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
-		companion.setItemSlot(EquipmentSlot.OFFHAND, new ItemStack(Items.SHIELD));
-		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(14, 1, 4));
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, new BlockPos(0, 1, 4));
+		companion.getInventory().setItem(CompanionEntity.SLOT_OFFHAND, new ItemStack(Items.SHIELD));
+		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(7, 1, 4));
 		zombie.setNoAi(true);
 		companion.setTarget(zombie);
 
-		AbstractArrow arrow = helper.spawn(EntityTypes.ARROW, new BlockPos(10, 2, 4));
-		arrow.shoot(-1.0D, 0.0D, 0.0D, 1.0F, 0.0F);
+		// canUse() is throttled to one check per 20 game ticks, so the
+		// goal (and with it the shield pass) does not exist yet on t3 —
+		// arm the volley once the fight is live.
+		helper.runAfterDelay(25, () -> {
+			AbstractArrow arrow = helper.spawn(EntityTypes.ARROW, new BlockPos(7, 2, 4));
+			arrow.shoot(-1.0D, 0.0D, 0.0D, 1.0F, 0.0F);
+		});
 
-		helper.runAfterDelay(3, () -> {
+		helper.runAfterDelay(27, () -> {
 			String tail = companion.getDebugTracker().tailText(400);
 			helper.assertTrue(companion.isUsingItem(),
 					Component.literal("an arrow about to land must raise the shield, tail:\n"
@@ -199,8 +209,8 @@ public class CompanionPolishGameTest {
 	/** A second self-buff lands after the 60-tick cooldown instead of once. */
 	@GameTest(maxTicks = 160)
 	public void selfCareRepeatsOnSixtyTickCooldown(GameTestHelper helper) {
-		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
-		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(14, 1, 4));
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, new BlockPos(0, 1, 4));
+		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(7, 1, 4));
 		zombie.setNoAi(true);
 		companion.setTarget(zombie);
 

@@ -1166,8 +1166,13 @@ public class CompanionCombatGoal extends Goal {
 			tracker.record(tick, "bhop", "flee bhop — escape vector");
 		}
 
+		// Repath only from the floor: the destination is built from
+		// blockPosition(), and a mid-hop body reports a Y a metre or two
+		// above the ground — pathing "up there" fails, the whole ranges
+		// loop falls through, and the retreat degenerates into the
+		// cornered breakout shuffle instead of actually gaining distance.
 		boolean needsPath = this.fleeRepathCooldown <= 0 || this.companion.getNavigation().isDone();
-		if (needsPath) {
+		if (needsPath && this.companion.onGround()) {
 			this.fleeRepathCooldown = FLEE_REPATH_INTERVAL;
 			Vec3 away = this.awayVector(target);
 			BlockPos origin = this.companion.blockPosition();
