@@ -124,7 +124,7 @@ public class CompanionFollowGoal extends Goal {
 		AABB box = this.companion.getBoundingBox().inflate(8.0);
 		this.hostileNearby = !this.companion.level().getEntitiesOfClass(
 				Monster.class, box,
-				m -> m.isAlive() && m != this.companion).isEmpty();
+				m -> m.isAlive() && (Object) m != (Object) this.companion).isEmpty();
 		return this.hostileNearby;
 	}
 

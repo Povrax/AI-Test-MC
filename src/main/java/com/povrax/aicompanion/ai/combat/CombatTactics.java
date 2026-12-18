@@ -3,7 +3,6 @@ package com.povrax.aicompanion.ai.combat;
 import java.util.List;
 import java.util.function.ToDoubleFunction;
 
-import net.minecraft.util.Mth;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
@@ -316,9 +315,14 @@ public final class CombatTactics {
 	 */
 	public static Vec3 closestPointOnBox(AABB box, Vec3 eye) {
 		return new Vec3(
-				Mth.clamp(eye.x, box.minX, box.maxX),
-				Mth.clamp(eye.y, box.minY, box.maxY),
-				Mth.clamp(eye.z, box.minZ, box.maxZ));
+				clamp(eye.x, box.minX, box.maxX),
+				clamp(eye.y, box.minY, box.maxY),
+				clamp(eye.z, box.minZ, box.maxZ));
+	}
+
+	/** {@code Mth.clamp} has no double overload in 26.4 — keep it local. */
+	private static double clamp(double value, double min, double max) {
+		return Math.max(min, Math.min(max, value));
 	}
 
 }

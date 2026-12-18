@@ -509,7 +509,7 @@ public class CompanionCombatGoal extends Goal {
 				&& distance >= OFFENSIVE_POTION_MIN_DISTANCE
 				&& this.throwOffensivePotion(target, tracker, tick)) {
 			this.companion.getLookControl().setLookAt(target, 30.0F, 30.0F);
-			return true;
+			return;
 		}
 
 		// --- Threat priority (Phase 6 spec 6 item 5): a Creeper closing
@@ -528,7 +528,7 @@ public class CompanionCombatGoal extends Goal {
 		// attacker is firing, reposition so a melee mob ends up on the line
 		// between us and the bow — the zombie eats the arrows instead. ---
 		if (this.coverManoeuvre(tracker, tick)) {
-			return true;
+			return;
 		}
 
 		// --- Aerial hostiles (Phase 6 spec 6 item 5): a Blaze, Ghast or
@@ -590,8 +590,7 @@ public class CompanionCombatGoal extends Goal {
 			}
 		}
 		// --- Aerial hostiles strafe instead of charging (spec 6 item 5). ---
-		if (aerialTarget && mode != CombatTactics.Mode.FLEE
-				&& mode != CombatTactics.Mode.HEAL_RETREAT) {
+		if (aerialTarget && mode != CombatTactics.Mode.FLEE && !this.healingRetreat) {
 			mode = CombatTactics.Mode.STRAFE;
 			recordModeThrottled(tracker, tick, "aerial target — strafing");
 		}
@@ -1041,7 +1040,8 @@ public class CompanionCombatGoal extends Goal {
 	 * archer exists, or the attempt budget is spent.
 	 */
 	private boolean coverManoeuvre(CompanionDebugTracker tracker, int tick) {
-		if (this.fleeTicks > 0 || this.healingRetreat || this.isConsuming()) {
+		if (this.fleeTicks > 0 || this.healingRetreat
+				|| this.companion.isConsuming()) {
 			return false;
 		}
 		if (this.coverScanCooldown-- > 0) {
@@ -1096,7 +1096,8 @@ public class CompanionCombatGoal extends Goal {
 		LivingEntity best = null;
 		double bestDist = range * range;
 		for (Monster monster : this.companion.level().getEntitiesOfClass(
-				Monster.class, scan, m -> m.isAlive() && m != this.companion
+				Monster.class, scan,
+				m -> m.isAlive() && (Object) m != (Object) this.companion
 						&& !m.isPassenger())) {
 			if (!isRangedAttackerId(monster)) {
 				continue;
@@ -1116,8 +1117,9 @@ public class CompanionCombatGoal extends Goal {
 		LivingEntity best = null;
 		double bestDist = range * range;
 		for (Monster monster : this.companion.level().getEntitiesOfClass(
-				Monster.class, scan, m -> m.isAlive() && m != this.companion
-						&& m != archer && !m.isPassenger())) {
+				Monster.class, scan,
+				m -> m.isAlive() && (Object) m != (Object) this.companion
+						&& (Object) m != (Object) archer && !m.isPassenger())) {
 			if (!isMeleeBlockerId(monster)) {
 				continue;
 			}
