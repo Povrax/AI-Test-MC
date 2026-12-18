@@ -716,7 +716,7 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		consumable.sound().ifPresent(sound ->
 				this.playSound(sound.value(), 0.8F, (float) (0.8 + this.random.nextDouble() * 0.4)));
 		if (consumable.hasConsumeParticles() && this.level() instanceof ServerLevel serverLevel) {
-			serverLevel.sendParticles(new ItemParticleOption(ParticleTypes.ITEM, stack),
+			serverLevel.sendParticles(new ItemParticleOption(ParticleTypes.ITEM, stack.getItem()),
 					this.getX(), this.getY(0.6D), this.getZ(), 3, 0.15D, 0.2D, 0.15D, 0.02D);
 		}
 	}

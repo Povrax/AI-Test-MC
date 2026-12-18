@@ -16,7 +16,8 @@ import com.povrax.aicompanion.entity.CompanionEntity;
 import org.jspecify.annotations.Nullable;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Identifier;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.Identifier;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.LivingEntity;
@@ -35,12 +36,7 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.item.ArrowItem;
 import net.minecraft.world.item.BowItem;
-import net.minecraft.world.item.AxeItem;
 import net.minecraft.world.item.CrossbowItem;
-import net.minecraft.world.item.HoeItem;
-import net.minecraft.world.item.PickaxeItem;
-import net.minecraft.world.item.ShovelItem;
-import net.minecraft.world.item.SwordItem;
 import net.minecraft.world.item.TridentItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -1351,21 +1347,29 @@ public class CompanionCombatGoal extends Goal {
 		tracker.record(tick, "bow", reason);
 	}
 
-	/** Weapon tier for the melee swap: Sword 5 … Hoe 1, otherwise 0. */
+	/**
+	 * Weapon tier for the melee swap: Sword 5, Axe 4, Pickaxe 3,
+	 * Shovel 2, Hoe 1 (26.4 tools are plain Items — the registry id
+	 * carries the tool class).
+	 */
 	private static int meleeRank(ItemStack stack) {
-		if (stack.getItem() instanceof SwordItem) {
+		if (stack.isEmpty()) {
+			return 0;
+		}
+		String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath();
+		if (id.contains("sword")) {
 			return 5;
 		}
-		if (stack.getItem() instanceof AxeItem) {
-			return 4;
-		}
-		if (stack.getItem() instanceof PickaxeItem) {
+		if (id.contains("pickaxe")) {
 			return 3;
 		}
-		if (stack.getItem() instanceof ShovelItem) {
+		if (id.contains("axe")) {
+			return 4;
+		}
+		if (id.contains("shovel")) {
 			return 2;
 		}
-		if (stack.getItem() instanceof HoeItem) {
+		if (id.contains("hoe")) {
 			return 1;
 		}
 		return 0;
