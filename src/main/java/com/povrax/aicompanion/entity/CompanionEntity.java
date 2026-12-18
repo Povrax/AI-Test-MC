@@ -1070,7 +1070,9 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 				return;
 			}
 		}
-		this.spawnAtLocation(bottle);
+		ItemEntity dropped = new ItemEntity(this.level(),
+				this.getX(), this.getY(0.5D), this.getZ(), bottle);
+		this.level().addFreshEntity(dropped);
 	}
 
 	/** Periodic GENERIC_EAT / GENERIC_DRINK + crumb particles (spec 5B item 9). */

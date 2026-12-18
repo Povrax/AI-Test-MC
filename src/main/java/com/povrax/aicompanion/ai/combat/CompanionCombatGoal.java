@@ -1881,7 +1881,7 @@ public class CompanionCombatGoal extends Goal {
 		Enderman nearest = null;
 		double nearestDistance = radius * radius;
 		for (Enderman enderman : this.companion.level().getEntitiesOfClass(Enderman.class, box,
-				entity -> entity.isAlive() && entity != this.companion)) {
+				entity -> entity.isAlive())) {
 			double distance = this.companion.distanceToSqr(enderman);
 			if (distance <= nearestDistance) {
 				nearestDistance = distance;
