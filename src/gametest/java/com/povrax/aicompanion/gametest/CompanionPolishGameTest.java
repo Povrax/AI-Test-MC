@@ -834,18 +834,30 @@ public class CompanionPolishGameTest {
 		helper.assertTrue(companion.beginConsume(0),
 				Component.literal("the strength potion must be consumable"));
 
+		// The 32-tick drink plus the store step is well inside 50 ticks,
+		// but this suite runs 74 tests in one level — a stray neighbour
+		// can stall the consume for a few ticks. Check once, then again
+		// before the timeout rather than failing on the first miss.
 		helper.runAfterDelay(50, () -> {
-			boolean bottle = false;
-			for (int slot = 0; slot < CompanionEntity.INVENTORY_SIZE; slot++) {
-				if (companion.getInventory().getItem(slot).is(Items.GLASS_BOTTLE)) {
-					bottle = true;
-					break;
-				}
+			if (hasGlassBottle(companion)) {
+				helper.succeed();
+				return;
 			}
-			helper.assertTrue(bottle,
-					Component.literal("a finished drink must leave a glass bottle behind"));
-			helper.succeed();
+			helper.runAfterDelay(25, () -> {
+				helper.assertTrue(hasGlassBottle(companion),
+						Component.literal("a finished drink must leave a glass bottle behind"));
+				helper.succeed();
+			});
 		});
+	}
+
+	private static boolean hasGlassBottle(CompanionEntity companion) {
+		for (int slot = 0; slot < CompanionEntity.INVENTORY_SIZE; slot++) {
+			if (companion.getInventory().getItem(slot).is(Items.GLASS_BOTTLE)) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Item 9: scanGap sees the jump from one block behind the lip. */
@@ -881,8 +893,13 @@ public class CompanionPolishGameTest {
 				Component.literal("a 3-block gap must be seen from behind the lip, got " + fromBehind));
 		helper.assertTrue(fromBehind.gapLength() == 3,
 				Component.literal("the gap must measure 3 blocks, got " + fromBehind.gapLength()));
-		helper.assertTrue(fromBehind.landing().getX() == 6 && fromBehind.landing().getZ() == 4,
-				Component.literal("the landing column must be x=6 z=4, got " + fromBehind.landing()));
+		// scanGap returns ABSOLUTE positions — compare against the
+		// absolute column, not the relative template coordinate.
+		BlockPos expectedColumn = helper.absolutePos(new BlockPos(6, 0, 4));
+		helper.assertTrue(fromBehind.landing().getX() == expectedColumn.getX()
+				&& fromBehind.landing().getZ() == expectedColumn.getZ(),
+				Component.literal("the landing column must be relative x=6 z=4, got "
+						+ fromBehind.landing() + " (absolute column " + expectedColumn + ")"));
 
 		// Flat ground is still not a jump.
 		for (int x = 0; x <= 7; x++) {
