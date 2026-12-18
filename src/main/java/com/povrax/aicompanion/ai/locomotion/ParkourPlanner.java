@@ -98,10 +98,17 @@ public final class ParkourPlanner {
 				}
 			}
 		}
+		long spent = System.nanoTime() - (budgetDeadline - PLAN_BUDGET_NANOS);
 		if (goalFrame == null) {
+			System.out.println("[plan-debug] null expansions=" + expansions
+					+ " spentNs=" + spent + " open=" + open.size()
+					+ " start=" + startFeet + " goal=" + goalFeet);
 			return null;
 		}
-		return reconstruct(goalFrame);
+		List<Step> result = reconstruct(goalFrame);
+		System.out.println("[plan-debug] ok steps=" + result.size()
+				+ " expansions=" + expansions + " spentNs=" + spent);
+		return result;
 	}
 
 	// ------------------------------------------------------------------
