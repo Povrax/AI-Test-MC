@@ -99,7 +99,7 @@ public class CompanionPolishGameTest {
 	// ------------------------------------------------------------------
 
 	/** 0.42 Y + 0.36 forward, plus the no-ceiling launch constants. */
-	@GameTest
+	@GameTest(maxTicks = 60)
 	public void sprintJumpUsesVanillaShapeAndSkipsTheCeiling(GameTestHelper helper) {
 		helper.assertTrue(CombatTactics.BHOP_DISTANCE == 4.5,
 				Component.literal("the follow bhop threshold must be 4.5 blocks, got "
@@ -196,9 +196,10 @@ public class CompanionPolishGameTest {
 		// goal (and with it the shield pass) does not exist yet on t3 —
 		// arm the volley once the fight is live.
 		helper.runAfterDelay(25, () -> {
-			AbstractArrow arrow = helper.spawn(EntityTypes.ARROW, new BlockPos(7, 2, 4));
-			// A slow inbound shot: a full-power arrow crosses the 7-block
-			// gap inside two ticks and is gone before the shield pass runs.
+			AbstractArrow arrow = helper.spawn(EntityTypes.ARROW, new BlockPos(6, 2, 4));
+			// A slow inbound shot: a full-power arrow crosses the gap
+			// inside two ticks and is gone before the shield pass runs,
+			// and x=7 would spawn it inside the zombie's hitbox.
 			arrow.setDeltaMovement(-0.5D, 0.0D, 0.0D);
 		});
 
