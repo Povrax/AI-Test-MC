@@ -673,6 +673,18 @@ public class CompanionCombatGoal extends Goal {
 	}
 
 	private void tickFlee(LivingEntity target, boolean creeperThreat, CompanionDebugTracker tracker, int tick) {
+		if (tick % 10 == 0) {
+			System.out.println("[flee-debug] tick=" + tick
+					+ " dist=" + String.format("%.2f", this.companion.distanceTo(target))
+					+ " nav=" + this.companion.getNavigation().isInProgress()
+					+ " navDone=" + this.companion.getNavigation().isDone()
+					+ " consuming=" + this.companion.isConsuming()
+					+ " using=" + this.companion.isUsingItem()
+					+ " blocking=" + this.companion.isBlocking()
+					+ " sprint=" + this.companion.isSprinting()
+					+ " onGround=" + this.companion.onGround()
+					+ " pos=" + this.companion.blockPosition().toShortString());
+		}
 		tracker.setSpeedMode("sprint");
 		CompanionSpeeds.setSprinting(this.companion, true);
 		// Low-HP / healing-retreat flight chains safe sprint + jump hops
