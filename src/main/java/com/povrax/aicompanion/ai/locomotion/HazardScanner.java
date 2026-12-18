@@ -38,7 +38,14 @@ public final class HazardScanner {
 	/** Maximum number of dangerous blocks (gap length) the companion may jump across. */
 	private static final int MAX_GAP = 3;
 	/** How far ahead, in blocks, gap detection looks. */
-	private static final int GAP_SCAN_DEPTH = 4;
+	private static final int GAP_SCAN_DEPTH = 6;
+	/**
+	 * Round-2 spec item 9: walkable run-up probes scanned before a gap is
+	 * declared — the companion often stands a block or two behind the lip
+	 * instead of on the exact outer pixel, and that stance used to make
+	 * scanGap report "clear ground, nothing to jump".
+	 */
+	private static final int GAP_LEAD_PROBES = 2;
 	/** Floor scan depth below the feet level (allows drops of up to {@link #MAX_LANDING_DROP}). */
 	private static final int FLOOR_SCAN_DEPTH = 4;
 	/** Horizontal buffer (blocks) kept around lava, fire, cactus and magma for all pathing. */
@@ -575,6 +582,7 @@ public final class HazardScanner {
 		double sz = hz * scale;
 
 		int gap = 0;
+		int lead = 0;
 		for (int i = 1; i <= GAP_SCAN_DEPTH; i++) {
 			BlockPos probe = feet.offset((int) Math.round(sx * i), 0, (int) Math.round(sz * i));
 			if (columnHasWater(level, probe, feet.getY())) {
@@ -618,8 +626,17 @@ public final class HazardScanner {
 						}
 					}
 				}
-				// Clear, walkable ground straight ahead: nothing to jump.
-				return GapResult.NONE;
+				// Round-2 spec item 9: clear ground straight ahead — but a
+				// companion standing up to ~1.5 blocks behind the lip still
+				// gets its jump. Keep probing through a short walkable
+				// run-up before declaring "nothing to jump"; the landing
+				// speed is scaled from the true feet->landing distance, so
+				// the extra runway is already accounted for downstream.
+				lead++;
+				if (lead > GAP_LEAD_PROBES) {
+					return GapResult.NONE;
+				}
+				continue;
 			}
 			double heightDiff = landingTop - currentTop;
 			boolean suitable = gap <= MAX_GAP

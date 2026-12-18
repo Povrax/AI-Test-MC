@@ -230,11 +230,13 @@ public final class CompanionLocomotion {
 				companion.getFoodData().addExhaustion(0.03F);
 			}
 
-			// Phase 5 (spec 5B item 9): vanilla 0.2x move slowdown while a
-			// food/potion consumption runs in the off hand. Both the input
-			// fields and the horizontal delta are scaled once per tick —
-			// they are re-generated every tick, so this never compounds.
-			if (companion.isConsuming()) {
+			// Phase 5 (spec 5B item 9) + round-2 spec item 5: vanilla
+			// 0.2x move slowdown while ANY item is in use — eating,
+			// drinking, drawing a bow or charging a crossbow all crawl
+			// at the same rate the player does. Both the input fields and
+			// the horizontal delta are scaled once per tick — they are
+			// re-generated every tick, so this never compounds.
+			if (companion.isConsuming() || companion.isUsingItem()) {
 				companion.xxa *= 0.2F;
 				companion.zza *= 0.2F;
 				Vec3 slowed = companion.getDeltaMovement();
@@ -660,6 +662,24 @@ public final class CompanionLocomotion {
 	 * vertical below are unsafe (never lava / never the void). Returns true
 	 * when the vertical impulse was applied.
 	 */
+	/**
+	 * Round-2 spec item 4: the body yaw must be stable to within this many
+	 * degrees of the hop heading. A hop launched mid-turn keeps the old
+	 * heading while the body snaps around — that is the visible drift/spin.
+	 */
+	public static final float BHOP_MAX_YAW_DELTA = 20.0F;
+	/**
+	 * Round-2 spec item 4: the bhop only makes sense while there is still
+	 * runway left — closer than this to the destination the companion
+	 * steers node-to-node instead of hopping.
+	 */
+	public static final double BHOP_MIN_DESTINATION_DISTANCE = 5.5D;
+
+	/** Shortest signed turn from {@code from} to {@code to}, in degrees. */
+	public static float shortestAngleDegrees(float from, float to) {
+		return ((to - from) % 360.0F + 540.0F) % 360.0F - 180.0F;
+	}
+
 	public static boolean tryBhop(CompanionEntity companion, double power) {
 		if (!companion.onGround() || companion.getDeltaMovement().y > 0.01D) {
 			return false;
@@ -675,6 +695,14 @@ public final class CompanionLocomotion {
 				return false;
 			}
 			heading = new Vec3(look.x, 0.0D, look.z).normalize();
+		}
+		// Round-2 spec item 4: no hop while the body is still swinging.
+		// With the gate open the launch follows the body instead of the
+		// path, so the companion lands facing where it was already going
+		// and never skids sideways out of the turn.
+		float headingYaw = (float) Math.toDegrees(Math.atan2(-heading.x, heading.z));
+		if (Math.abs(shortestAngleDegrees(companion.getYRot(), headingYaw)) >= BHOP_MAX_YAW_DELTA) {
+			return false;
 		}
 		BlockPos feet = companion.blockPosition();
 		BlockPos ahead = feet.offset((int) Math.round(heading.x), 0, (int) Math.round(heading.z));

@@ -30,6 +30,7 @@ import net.minecraft.world.entity.ai.attributes.AttributeInstance;
 import net.minecraft.world.entity.ai.attributes.AttributeModifier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.monster.Creeper;
+import net.minecraft.world.entity.monster.Enderman;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
 import net.minecraft.world.entity.projectile.hurtingprojectile.Fireball;
@@ -40,6 +41,7 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.item.ArrowItem;
 import net.minecraft.world.item.BowItem;
 import net.minecraft.world.item.CrossbowItem;
+import net.minecraft.world.item.component.ChargedProjectiles;
 import net.minecraft.world.item.TridentItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -81,7 +83,12 @@ public class CompanionCombatGoal extends Goal {
 	/** Bow-draw awareness radius (spec 3B item 6): archers inside are watched. */
 	private static final double ARCHER_AWARENESS_RANGE = 16.0;
 	/** Raise the shield this many ticks before an arrow lands (spec 3B item 6). */
-	private static final int SHIELD_IMPACT_LEAD_TICKS = 8;
+	/**
+	 * Round-2 spec item 6: the shield may only go up when an inbound
+	 * arrow lands within this many ticks — anything further out is a
+	 * waste of the block window and keeps the companion passive.
+	 */
+	private static final int SHIELD_IMPACT_LEAD_TICKS = 4;
 	/** Rhythmic counter window (spec 4A item 5): shield drops for 15 ticks (14-16) after a block. */
 	public static final int SHIELD_COUNTER_WINDOW_TICKS = 15;
 	/** Raise when a melee enemy can strike within this many ticks (spec 4A item 5): 4. */
@@ -138,7 +145,12 @@ public class CompanionCombatGoal extends Goal {
 	/** Raise the shield when the fuse is this hot (spec 5A item 2): > 0.65. */
 	private static final float BLAST_SHIELD_SWELL = 0.65F;
 	/** Shield stays raised this long after an arrow passes/strikes (spec 5A item 2). */
-	private static final int ARROW_HOLD_TICKS = 6;
+	/**
+	 * Round-2 spec item 6: no post-deflection hold at all — the shield
+	 * drops the instant the arrow is gone so the companion can rush the
+	 * skeleton instead of standing behind an empty block.
+	 */
+	private static final int ARROW_HOLD_TICKS = 0;
 	/** Sprint blocks/tick used by the blast-escape math (calibrated vanilla sprint). */
 	private static final double SPRINT_BLOCKS_PER_TICK = 0.28;
 	/** Healing retreat window (spec 3B item 6): 80 ticks of cover. */
@@ -175,6 +187,12 @@ public class CompanionCombatGoal extends Goal {
 	private static final float CROSSBOW_ARROW_POWER = 3.15F;
 	/** Ticks the companion slides sideways before it gives up on a shot (spec 6 item 3). */
 	private static final int LINE_OF_FIRE_GIVE_UP_TICKS = 60;
+	/** Round-2 spec item 5: a draw past this range is never worth holding. */
+	private static final double RANGED_DRAW_MAX_DISTANCE = 18.0D;
+	/** Round-2 spec item 5: ticks behind cover before the draw is dropped. */
+	private static final int RANGED_DRAW_COVER_TICKS = 40;
+	/** Round-2 spec item 5: yaw turn ceiling while aiming (deg/tick). */
+	private static final float AIM_MAX_YAW_PER_TICK = 18.0F;
 	/** Cluster radius for the strike knockback sweep (spec item 9). */
 	public static final double CLUSTER_RADIUS = 2.8;
 	private static final int STRAFE_FLIP_INTERVAL = 40;
@@ -185,6 +203,14 @@ public class CompanionCombatGoal extends Goal {
 	private int attackCooldown = 0;
 	private int fleeTicks = 0;
 	private int fleeRepathCooldown = 0;
+	/**
+	 * Round-2 spec item 4: horizontal runway to the escape destination the
+	 * companion last steered toward — the flee bhop needs 5.5+ blocks of
+	 * it, otherwise the retreat steers node-to-node.
+	 */
+	private double fleeDestinationDistance = 14.0D;
+	/** Round-2 spec item 5: consecutive ticks the current draw lost LOS. */
+	private int drawCoverTicks = 0;
 	private int dodgeCooldown = 0;
 	private int strafeFlipCooldown = 0;
 	private int strafeSign = 1;
@@ -628,7 +654,10 @@ public class CompanionCombatGoal extends Goal {
 			if (this.attackCooldown > 0) {
 				this.attackCooldown--;
 			}
-			this.companion.getLookControl().setLookAt(target, 30.0F, 30.0F);
+			// Round-2 spec item 5: human aim — the yaw may only swing
+			// 18 degrees per tick while a bow/crossbow is up, so the
+			// crosshair sweeps instead of snapping onto the target.
+			this.companion.getLookControl().setLookAt(target, AIM_MAX_YAW_PER_TICK, 30.0F);
 			return;
 		}
 
@@ -678,17 +707,16 @@ public class CompanionCombatGoal extends Goal {
 			recordModeThrottled(tracker, tick, "bow draw — strafing laterally");
 		}
 
-		// --- Strict kiting without a melee weapon (Phase 6 spec 6 item 5):
-		// an empty hand never trades blows — it closes only as far as the
-		// kite ring and then holds that ring instead of charging into melee.
-		boolean meleeArmed = meleeRank(this.companion.getMainHandItem()) > 0;
-		if (!meleeArmed && mode != CombatTactics.Mode.FLEE) {
-			if (mode == CombatTactics.Mode.ATTACK
-					|| (mode == CombatTactics.Mode.APPROACH
-							&& distance <= this.kiteRingDistance())) {
-				mode = CombatTactics.Mode.KITE;
-				recordModeThrottled(tracker, tick, "unarmed — strict kite");
-			}
+		// Round-2 spec item 7: FIGHT UNARMED. A meleeRank of 0 no longer
+		// converts ATTACK/APPROACH into a strict kite — the companion
+		// closes and trades vanilla unarmed blows (ATTACK_DAMAGE), and
+		// retreats only below 35% health, which CombatTactics.decide
+		// (FLEE_HEALTH_RATIO) already turns into FLEE.
+		boolean unarmed = meleeRank(this.companion.getMainHandItem()) == 0;
+		if (unarmed && healthRatio <= CombatTactics.FLEE_HEALTH_RATIO
+				&& mode != CombatTactics.Mode.FLEE) {
+			mode = CombatTactics.Mode.FLEE;
+			recordModeThrottled(tracker, tick, "unarmed — below 35% HP, retreating");
 		}
 		// --- Aerial hostiles strafe instead of charging (spec 6 item 5). ---
 		if (aerialTarget && mode != CombatTactics.Mode.FLEE && !this.healingRetreat) {
@@ -706,7 +734,11 @@ public class CompanionCombatGoal extends Goal {
 				// Phase 6 polish (spec 1.21.4 item 3): < 3.5 walk, and
 				// everything beyond 4.5 chains CONTINUOUS safe sprint + jump
 				// hops — the old one-off 35% "charge hop" roll is gone.
-				boolean bhopZone = distance > CombatTactics.BHOP_DISTANCE;
+				// Round-2 spec item 4: hop only with at least 5.5 blocks of
+				// runway to the destination — inside that the companion
+				// steers node-to-node instead of skidding through a turn.
+				boolean bhopZone = distance > CombatTactics.BHOP_DISTANCE
+						&& distance >= CompanionLocomotion.BHOP_MIN_DESTINATION_DISTANCE;
 				if (distance < CombatTactics.WALK_BAND) {
 					tracker.setSpeedMode("walk");
 					CompanionSpeeds.setSprinting(this.companion, false);
@@ -1165,7 +1197,9 @@ public class CompanionCombatGoal extends Goal {
 		// retreat chain sprint-jumps continuously — including while a
 		// creeper fuse is burning, since distance is exactly what defuses
 		// the blast. HealingRetreat lands in here too (it is a FLEE).
-		if (CompanionLocomotion.tryBhop(this.companion, 0.42D)) {
+		// Round-2 spec item 4: only with 5.5+ blocks of runway left.
+		if (this.fleeDestinationDistance >= CompanionLocomotion.BHOP_MIN_DESTINATION_DISTANCE
+				&& CompanionLocomotion.tryBhop(this.companion, 0.42D)) {
 			tracker.record(tick, "bhop", "flee bhop — escape vector");
 		}
 
@@ -1209,6 +1243,7 @@ public class CompanionCombatGoal extends Goal {
 						(int) Math.round(escapeDir.x * range), 0, (int) Math.round(escapeDir.z * range));
 					if (this.companion.getNavigation().moveTo(destination.getX(), destination.getY(), destination.getZ(), FLEE_SPEED)) {
 					reached = true;
+					this.fleeDestinationDistance = range;
 					if (tick - this.lastModeRecordTick >= MODE_RECORD_INTERVAL) {
 						this.lastModeRecordTick = tick;
 						tracker.record(tick, "flee", "escape vector -> " + destination.toShortString());
@@ -1229,11 +1264,10 @@ public class CompanionCombatGoal extends Goal {
 							(int) Math.round(breakout.z * 2.0D));
 					this.companion.getNavigation().moveTo(
 							step.getX(), step.getY(), step.getZ(), FLEE_SPEED);
+					// Round-2 spec item 4: the breakout step is 2 blocks —
+					// inside the 5.5-block no-hop band, so the companion
+					// steers node-to-node instead of launching a skid hop.
 					CompanionSpeeds.setSprinting(this.companion, true);
-					if (CompanionLocomotion.tryBhop(this.companion, 0.42D)) {
-						tracker.record(tick, "bhop",
-								"cornered breakout jump toward " + step.toShortString());
-					}
 					if (tick - this.lastModeRecordTick >= MODE_RECORD_INTERVAL) {
 						this.lastModeRecordTick = tick;
 						tracker.record(tick, "flee",
@@ -1815,6 +1849,15 @@ public class CompanionCombatGoal extends Goal {
 			this.raiseShield(hand, tracker, tick, "creeper blast — shield up");
 			return;
 		}
+		// Round-2 spec item 6: an Enderman's lunge is faster than the
+		// strike timer can catch, so block its melee directly inside 3.2
+		// blocks instead of waiting for the rhythm gate.
+		LivingEntity enderman = this.nearestEndermanWithin(ENDERMAN_SHIELD_RANGE);
+		if (enderman != null) {
+			this.faceToward(enderman.getX(), enderman.getZ());
+			this.raiseShield(hand, tracker, tick, "enderman melee — shield up");
+			return;
+		}
 		LivingEntity melee = this.nearestHostileWithin(MELEE_SHIELD_RANGE);
 		if (melee != null && shieldRaiseReady(this.enemyStrikeTimer, this.shieldCooldownTicks)) {
 			this.raiseShield(hand, tracker, tick, "enemy strike imminent — shield up");
@@ -1824,6 +1867,28 @@ public class CompanionCombatGoal extends Goal {
 			this.companion.stopUsingItem();
 			tracker.record(tick, "shield", "threat cleared — shield down");
 		}
+	}
+
+	/** Round-2 spec item 6: Enderman melee block range, in blocks. */
+	private static final double ENDERMAN_SHIELD_RANGE = 3.2D;
+
+	/**
+	 * Round-2 spec item 6: nearest Enderman inside {@code radius}, whether
+	 * it is currently hunting us or not — neutral endermen still swing.
+	 */
+	private @Nullable Enderman nearestEndermanWithin(double radius) {
+		AABB box = this.companion.getBoundingBox().inflate(radius);
+		Enderman nearest = null;
+		double nearestDistance = radius * radius;
+		for (Enderman enderman : this.companion.level().getEntitiesOfClass(Enderman.class, box,
+				entity -> entity.isAlive() && entity != this.companion)) {
+			double distance = this.companion.distanceToSqr(enderman);
+			if (distance <= nearestDistance) {
+				nearestDistance = distance;
+				nearest = enderman;
+			}
+		}
+		return nearest;
 	}
 
 	/**
@@ -2250,6 +2315,27 @@ public class CompanionCombatGoal extends Goal {
 			CompanionSpeeds.setSprinting(this.companion, false);
 			this.companion.getNavigation().stop();
 		}
+		// Round-2 spec item 5: hold a draw only while the shot exists —
+		// past 18 blocks, or after 40 consecutive ticks behind cover,
+		// the draw is dropped instead of being carried forever.
+		if (this.companion.isUsingItem() && this.isRangedWeapon(this.companion.getUseItem())) {
+			if (distance > RANGED_DRAW_MAX_DISTANCE) {
+				this.companion.stopUsingItem();
+				this.bowDrawStartTick = -1;
+				this.drawCoverTicks = 0;
+				tracker.record(tick, "bow", "target beyond 18 blocks — draw cancelled");
+			} else if (!this.hasLineOfFire(target)) {
+				this.drawCoverTicks++;
+				if (this.drawCoverTicks > RANGED_DRAW_COVER_TICKS) {
+					this.companion.stopUsingItem();
+					this.bowDrawStartTick = -1;
+					this.drawCoverTicks = 0;
+					tracker.record(tick, "bow", "target behind cover 40 ticks — draw cancelled");
+				}
+			} else {
+				this.drawCoverTicks = 0;
+			}
+		}
 		ItemStack held = this.companion.getMainHandItem();
 		if (held.getItem() instanceof CrossbowItem crossbow) {
 			this.tickCrossbow(crossbow, target, tracker, tick);
@@ -2306,10 +2392,57 @@ public class CompanionCombatGoal extends Goal {
 		if (!this.companion.isUsingItem()) {
 			this.companion.startUsingItem(InteractionHand.MAIN_HAND);
 			this.bowDrawStartTick = tick;
+			this.drawCoverTicks = 0;
 			tracker.record(tick, "crossbow",
 					"charging (" + CrossbowItem.getChargeDuration(held, this.companion)
 							+ " ticks with Quick Charge)");
+			return;
 		}
+		// Round-2 spec item 5: vanilla CrossbowItem#onUseTick only fills
+		// ChargedProjectiles for a PLAYER — a mob would charge forever and
+		// never fire. Drive the charge here: once the Quick-Charge-aware
+		// duration has elapsed, consume an arrow from the backpack, write
+		// the component, then release through the vanilla pipeline.
+		int chargeDuration = CrossbowItem.getChargeDuration(held, this.companion);
+		if (tick - this.bowDrawStartTick < chargeDuration) {
+			return;
+		}
+		ItemStack loaded = this.consumeCrossbowArrow();
+		if (loaded.isEmpty()) {
+			this.companion.stopUsingItem();
+			this.bowDrawStartTick = -1;
+			tracker.record(tick, "crossbow", "no arrow to load — draw dropped");
+			return;
+		}
+		held.set(DataComponents.CHARGED_PROJECTILES,
+				ChargedProjectiles.ofNonEmpty(List.of(loaded)));
+		// Vanilla release: ARROW_POWER 3.15, uncertainty 1.0, with the
+		// target as the aim override (CrossbowItem#releaseUsing).
+		crossbow.performShooting(this.companion.level(), this.companion,
+				InteractionHand.MAIN_HAND, held, CROSSBOW_ARROW_POWER, 1.0F, target);
+		this.companion.stopUsingItem();
+		this.bowDrawStartTick = -1;
+		this.drawCoverTicks = 0;
+		tracker.record(tick, "crossbow",
+				"charged shot released at " + target.getName().getString());
+	}
+
+	/**
+	 * Round-2 spec item 5: pulls a single arrow out of the companion's
+	 * backpack for the crossbow charge (the equipment sync treats the
+	 * inventory as the source of truth, so shrinking there is enough).
+	 */
+	private ItemStack consumeCrossbowArrow() {
+		for (int slot = 0; slot < CompanionEntity.INVENTORY_SIZE; slot++) {
+			ItemStack stack = this.companion.getInventory().getItem(slot);
+			if (stack.getItem() instanceof ArrowItem) {
+				ItemStack loaded = stack.copy();
+				loaded.setCount(1);
+				stack.shrink(1);
+				return loaded;
+			}
+		}
+		return ItemStack.EMPTY;
 	}
 
 	/** True for a bow or a crossbow (spec 6 item 3). */
@@ -2393,7 +2526,8 @@ public class CompanionCombatGoal extends Goal {
 		this.companion.getNavigation().moveTo(destination.getX(), destination.getY(),
 				destination.getZ(), RING_SPEED);
 		this.companion.getLookControl().setLookAt(target.getX(),
-				target.getY() + target.getBbHeight() * 0.55, target.getZ(), 30.0F, 30.0F);
+				target.getY() + target.getBbHeight() * 0.55, target.getZ(),
+				AIM_MAX_YAW_PER_TICK, 30.0F);
 		if (this.lineOfFireBlockedTicks >= LINE_OF_FIRE_GIVE_UP_TICKS) {
 			this.lineOfFireBlockedTicks = 0;
 			this.equipBestMelee(tracker, tick, "line of fire blocked — melee equipped");

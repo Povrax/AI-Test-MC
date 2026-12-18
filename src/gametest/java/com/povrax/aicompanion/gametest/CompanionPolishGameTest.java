@@ -7,8 +7,11 @@ import net.minecraft.gametest.framework.GameTestHelper;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.entity.monster.Creeper;
+import net.minecraft.world.entity.monster.Enderman;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.monster.zombie.Zombie;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
 import net.minecraft.world.entity.projectile.arrow.ThrownTrident;
@@ -17,19 +20,25 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.alchemy.PotionContents;
 import net.minecraft.world.item.alchemy.Potions;
+import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import com.povrax.aicompanion.ai.combat.CompanionCombatGoal;
 import com.povrax.aicompanion.ai.combat.CombatTactics;
+import com.povrax.aicompanion.ai.cookie.TestCookie;
 import com.povrax.aicompanion.ai.locomotion.CompanionLocomotion;
 import com.povrax.aicompanion.ai.follow.CompanionFollowGoal;
+import com.povrax.aicompanion.ai.locomotion.HazardScanner;
 import com.povrax.aicompanion.ai.locomotion.ParkourPlanner;
 import com.povrax.aicompanion.entity.CompanionEntity;
 import com.povrax.aicompanion.entity.CompanionPullPose;
 import com.povrax.aicompanion.registry.ModEntities;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.ArrayDeque;
 import java.util.List;
 
 /**
@@ -136,6 +145,9 @@ public class CompanionPolishGameTest {
 		launch[0] = () -> {
 			attempt[0]++;
 			companion.setDeltaMovement(0.30D, 0.0D, 0.0D);
+			// Round-2 spec item 4 gates the hop on a stable body yaw: the
+			// launch direction here is +X, so face it before asking.
+			companion.setRot(-90.0F, 0.0F);
 			if (!CompanionLocomotion.tryBhop(companion, 0.42D)) {
 				if (attempt[0] < 8) {
 					helper.runAfterDelay(5, launch[0]);
@@ -203,44 +215,34 @@ public class CompanionPolishGameTest {
 		zombie.setNoAi(true);
 		companion.setTarget(zombie);
 
-		// A deliberately slow inbound volley: a full-power arrow crosses
-		// the whole structure inside two ticks, so it is already gone by
-		// the time canUse() (throttled to one check per 20 game ticks)
-		// has even let the combat goal start. Crawling in from x=6 it is
-		// still in the air — and inside the 10-tick urgent window — for
-		// the whole assertion period.
-		// Launch the volley AFTER the fight is live (canUse() only gets
-		// one check per 20 game ticks) and high enough that the parabolic
-		// arc has not yet dropped it onto the floor when we look — a shot
-		// from y=2 lands inside six ticks, long before the shield pass
-		// ever runs. From y=4 it is still inbound at t25.
-		AbstractArrow[] volley = new AbstractArrow[1];
+		// Round-2 spec item 6: the shield may only rise inside a 4-tick
+		// arrow window. A volley from the far corner is ~9 ticks out at
+		// t16, so nothing at all may be raised yet.
 		helper.runAfterDelay(15, () -> {
-			// Spawn AND launch together at chest height, on a shallow arc
-			// aimed straight into the companion's torso. A volley loosed
-			// from y=2 (or from above the structure) flies over the top
-			// of dangerZone — getBoundingBox().inflate(0.6) — so
-			// nearestIncomingArrowWithin() never sees it, and one parked
-			// at tick 0 has already stuck into the floor by the time the
-			// shot is taken.
-			volley[0] = helper.spawn(EntityTypes.ARROW, new BlockPos(4, 1, 4));
-			volley[0].shoot(-1.0D, 0.04D, 0.0D, 0.35F, 0.0F);
+			AbstractArrow far = helper.spawn(EntityTypes.ARROW, new BlockPos(7, 1, 4));
+			far.shoot(-1.0D, 0.04D, 0.0D, 0.35F, 0.0F);
+		});
+		helper.runAfterDelay(16, () -> {
+			String tail = companion.getDebugTracker().tailText(400);
+			helper.assertFalse(companion.isUsingItem(),
+					Component.literal("an arrow ~9 ticks out must not raise the shield, tail:\n" + tail));
+			helper.assertFalse(tail.contains("arrow inbound"),
+					Component.literal("no arrow-inbound record while the shot is still far, tail:\n" + tail));
 		});
 
-		helper.runAfterDelay(20, () -> {
+		// Round-2 spec item 6: a fresh arrow 1.5 blocks from the body
+		// enters the 4-tick window on its very next tick.
+		helper.runAfterDelay(18, () -> {
+			double side = companion.getX() + 1.5D <= 7.5D ? 1.5D : -1.5D;
+			AbstractArrow close = helper.spawn(EntityTypes.ARROW, new BlockPos(4, 1, 4));
+			close.setPos(companion.getX() + side, companion.getY() + 0.5D, companion.getZ());
+			close.shoot(-side, 0.04D, 0.0D, 0.35F, 0.0F);
+		});
+
+		helper.runAfterDelay(24, () -> {
 			String tail = companion.getDebugTracker().tailText(400);
-			AbstractArrow shot = volley[0];
-			int arrowsNearby = helper.getLevel().getEntitiesOfClass(AbstractArrow.class,
-					companion.getBoundingBox().inflate(16.0)).size();
-			helper.assertTrue(companion.isUsingItem(),
-					Component.literal("an arrow about to land must raise the shield (arrows in "
-							+ "range=" + arrowsNearby + ", shot=" + (shot != null)
-							+ (shot != null ? ", alive=" + shot.isAlive()
-									+ ", at=" + shot.blockPosition().toShortString()
-									+ ", vel=" + shot.getDeltaMovement() : "")
-							+ "), tail:\n" + tail));
-			helper.assertTrue(tail.contains("arrow") || tail.contains("shield"),
-					Component.literal("the arrow read must be recorded, tail:\n" + tail));
+			helper.assertTrue(tail.contains("arrow inbound"),
+					Component.literal("an arrow inside the 4-tick window must raise the shield, tail:\n" + tail));
 			helper.succeed();
 		});
 	}
@@ -585,6 +587,346 @@ public class CompanionPolishGameTest {
 		List<BlockPos> shallow = ParkourPlanner.diagonalTrajectoryCells(from, 2, 1);
 		helper.assertTrue(shallow.size() == 2,
 				Component.literal("a 2x1 diagonal must check exactly 2 cells, got " + shallow));
+		helper.succeed();
+	}
+
+	// ------------------------------------------------------------------
+	// Round-2 spec items 1-10 (17-video F8 log report)
+	// ------------------------------------------------------------------
+
+	/** Item 1: right-click SIT, the GUI toggle still holds, FOLLOW stands. */
+	@GameTest(maxTicks = 30)
+	public void rightClickSitsAndToggleStanceStillWorks(GameTestHelper helper) {
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
+		companion.setOrderedToSit(true);
+		helper.assertTrue(companion.getStance() == CompanionEntity.STANCE_SIT,
+				Component.literal("a sit order must set the SIT stance, got "
+						+ companion.getStance()));
+		helper.assertTrue(companion.isOrderedToSit() && companion.isMovementLocked(),
+				Component.literal("a seated companion must be movement-locked"));
+		helper.assertFalse(companion.isStanceStay(),
+				Component.literal("SIT must not be reported as the upright STAY hold"));
+
+		// The GUI button reads "Stay" while seated and toggles to FOLLOW.
+		companion.setStance(CompanionEntity.STANCE_FOLLOW);
+		helper.assertFalse(companion.isOrderedToSit(),
+				Component.literal("switching to FOLLOW must stand the companion up"));
+		helper.assertTrue(companion.getStance() == CompanionEntity.STANCE_FOLLOW,
+				Component.literal("the stance must be FOLLOW after standing up"));
+
+		companion.setStance(CompanionEntity.STANCE_STAY);
+		helper.assertTrue(companion.isStanceStay() && companion.isMovementLocked(),
+				Component.literal("the upright STAY hold must lock movement again"));
+		helper.succeed();
+	}
+
+	/** Item 1: a seated companion stands for a fight and re-sits afterwards. */
+	@GameTest(maxTicks = 120)
+	public void seatedCompanionStandsForThreatThenResits(GameTestHelper helper) {
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
+		companion.setCombatMode(CompanionEntity.COMBAT_MODE_NEUTRAL);
+		companion.setOrderedToSit(true);
+		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(7, 1, 4));
+		zombie.setNoAi(true);
+
+		// NEUTRAL keeps a target it was actually struck by, so the hit is
+		// what arms the threat — no reliance on the zombie's own AI.
+		helper.runAfterDelay(4, () -> companion.hurt(
+				helper.getLevel().damageSources().mobAttack(zombie), 2.0F));
+		helper.runAfterDelay(10, () -> {
+			helper.assertFalse(companion.isOrderedToSit(),
+					Component.literal("a seated companion must stand up while a threat lives"));
+			helper.assertTrue(companion.isTemporaryStandUp(),
+					Component.literal("the sit order must be parked open, not thrown away"));
+			helper.assertTrue(companion.getStance() == CompanionEntity.STANCE_SIT,
+					Component.literal("the SIT stance must survive the temporary stand-up"));
+			zombie.discard();
+		});
+		helper.runAfterDelay(70, () -> {
+			helper.assertTrue(companion.isOrderedToSit(),
+					Component.literal("the companion must re-sit 40 ticks after the threat clears"));
+			helper.succeed();
+		});
+	}
+
+	/** Item 1: NEUTRAL retaliates immediately from FOLLOW, STAY and SIT. */
+	@GameTest(maxTicks = 40)
+	public void neutralRetaliationWorksFromTheSitPose(GameTestHelper helper) {
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
+		companion.setCombatMode(CompanionEntity.COMBAT_MODE_NEUTRAL);
+		companion.setOrderedToSit(true);
+		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(7, 1, 4));
+		zombie.setNoAi(true);
+
+		helper.runAfterDelay(4, () -> companion.hurt(
+				helper.getLevel().damageSources().mobAttack(zombie), 2.0F));
+		helper.runAfterDelay(12, () -> {
+			helper.assertTrue(companion.getTarget() == zombie,
+					Component.literal("NEUTRAL must lock onto the attacker from the sit pose"));
+			helper.assertFalse(companion.isMovementLocked(),
+					Component.literal("retaliation must release the hold so it can path"));
+			helper.succeed();
+		});
+	}
+
+	/** Item 2: a glinted TestCookie overrides STAY/SIT and then re-sits. */
+	@GameTest(maxTicks = 90)
+	public void glintedTestCookieOverridesSitAndStay(GameTestHelper helper) {
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
+		companion.setOrderedToSit(true);
+		helper.assertTrue(companion.isMovementLocked(),
+				Component.literal("the companion must start locked in the sit pose"));
+
+		ItemEntity cookie = helper.spawn(EntityTypes.ITEM, new BlockPos(1, 1, 4));
+		cookie.setItem(TestCookie.create());
+		cookie.setDeltaMovement(0.0D, 0.0D, 0.0D);
+
+		helper.runAfterDelay(12, () -> {
+			helper.assertFalse(companion.isMovementLocked(),
+					Component.literal("a glinted TestCookie must override the SIT hold"));
+			helper.assertTrue(companion.getStance() == CompanionEntity.STANCE_SIT,
+					Component.literal("the SIT stance itself must survive the fetch"));
+		});
+		helper.runAfterDelay(60, () -> {
+			helper.assertFalse(cookie.isAlive(),
+					Component.literal("the test cookie must have been collected"));
+			helper.assertTrue(companion.isOrderedToSit(),
+					Component.literal("the companion must re-sit once the cookie is collected"));
+			helper.succeed();
+		});
+	}
+
+	/** Item 3: no X-ray targeting through floors and ceilings. */
+	@GameTest(maxTicks = 40)
+	public void noTargetingThroughFloorsOrCeilings(GameTestHelper helper) {
+		// A full 8x8 deck at y=4 splits the structure into two decks.
+		for (int x = 0; x <= 7; x++) {
+			for (int z = 0; z <= 7; z++) {
+				helper.setBlock(new BlockPos(x, 4, z), Blocks.STONE);
+			}
+		}
+		helper.setBlock(new BlockPos(1, 1, 4), Blocks.STONE);
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, new BlockPos(0, 5, 4));
+		companion.setOrderedToSit(true);
+		Zombie far = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(0, 1, 4));
+		far.setNoAi(true);
+		Zombie near = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(1, 2, 4));
+		near.setNoAi(true);
+
+		helper.runAfterDelay(6, () -> {
+			helper.assertFalse(companion.isViableTarget(far),
+					Component.literal("a monster 4 blocks below a deck must not be targetable"));
+			helper.assertTrue(companion.isViableTarget(near),
+					Component.literal("a target inside the 3.5-block vertical band must be kept"));
+			helper.succeed();
+		});
+	}
+
+	/** Item 4: the bhop needs a stable body yaw and 5.5 blocks of runway. */
+	@GameTest(maxTicks = 60)
+	public void bhopNeedsStableYawAndRunway(GameTestHelper helper) {
+		helper.assertTrue(CompanionLocomotion.BHOP_MAX_YAW_DELTA == 20.0F,
+				Component.literal("the bhop yaw gate must be 20 degrees, got "
+						+ CompanionLocomotion.BHOP_MAX_YAW_DELTA));
+		helper.assertTrue(CompanionLocomotion.BHOP_MIN_DESTINATION_DISTANCE == 5.5D,
+				Component.literal("the bhop runway must be 5.5 blocks, got "
+						+ CompanionLocomotion.BHOP_MIN_DESTINATION_DISTANCE));
+		for (int x = 3; x <= 6; x++) {
+			for (int z = 3; z <= 5; z++) {
+				helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+			}
+		}
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, new BlockPos(3, 1, 4));
+
+		Runnable[] probe = new Runnable[1];
+		final int[] attempt = {0};
+		probe[0] = () -> {
+			attempt[0]++;
+			if (!companion.onGround() || companion.getDeltaMovement().y > 0.01D) {
+				if (attempt[0] < 8) {
+					helper.runAfterDelay(5, probe[0]);
+					return;
+				}
+				helper.assertTrue(false, Component.literal(
+						"the companion never settled enough to probe the bhop gate"));
+				return;
+			}
+			// Body swung 90 degrees away from the travel direction.
+			companion.setDeltaMovement(0.30D, 0.0D, 0.0D);
+			companion.setRot(0.0F, 0.0F);
+			helper.assertFalse(CompanionLocomotion.tryBhop(companion, 0.42D),
+					Component.literal("a hop launched mid-turn must be refused"));
+			helper.assertTrue(companion.onGround(),
+					Component.literal("the refused hop must leave the companion grounded"));
+			// Body lined up with the travel direction.
+			companion.setDeltaMovement(0.30D, 0.0D, 0.0D);
+			companion.setRot(-90.0F, 0.0F);
+			helper.assertTrue(CompanionLocomotion.tryBhop(companion, 0.42D),
+					Component.literal("a hop with a stable body yaw must launch"));
+			helper.succeed();
+		};
+		helper.runAfterDelay(5, probe[0]);
+	}
+
+	/** Item 5: a mob can actually finish a crossbow charge and fire. */
+	@GameTest(maxTicks = 90)
+	public void crossbowChargeFiresForAMob(GameTestHelper helper) {
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, new BlockPos(0, 1, 0));
+		companion.getInventory().setItem(CompanionEntity.SLOT_MAINHAND,
+				new ItemStack(Items.CROSSBOW));
+		companion.getInventory().setItem(0, new ItemStack(Items.ARROW, 8));
+		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(7, 1, 7));
+		zombie.setNoAi(true);
+		companion.setTarget(zombie);
+
+		helper.runAfterDelay(40, () -> {
+			String tail = companion.getDebugTracker().tailText(400);
+			helper.assertTrue(tail.contains("charged shot released"),
+					Component.literal("the crossbow must fire once charged, tail:\n" + tail));
+			helper.succeed();
+		});
+	}
+
+	/** Item 6: an Enderman inside 3.2 blocks gets the shield. */
+	@GameTest(maxTicks = 50)
+	public void endermanMeleeRaisesTheShieldAtCloseRange(GameTestHelper helper) {
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, new BlockPos(0, 1, 4));
+		companion.getInventory().setItem(CompanionEntity.SLOT_OFFHAND, new ItemStack(Items.SHIELD));
+		Enderman enderman = helper.spawn(EntityTypes.ENDERMAN, new BlockPos(3, 1, 4));
+		enderman.setNoAi(true);
+		companion.setTarget(enderman);
+
+		helper.runAfterDelay(30, () -> {
+			String tail = companion.getDebugTracker().tailText(400);
+			helper.assertTrue(companion.isUsingItem(),
+					Component.literal("an Enderman at melee range must get the shield, tail:\n" + tail));
+			helper.assertTrue(tail.contains("enderman melee"),
+					Component.literal("the Enderman block must be recorded, tail:\n" + tail));
+			helper.succeed();
+		});
+	}
+
+	/** Item 7: an unarmed companion punches instead of strict-kiting. */
+	@GameTest(maxTicks = 70)
+	public void unarmedCompanionTradesBlowsInsteadOfKiting(GameTestHelper helper) {
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, new BlockPos(0, 1, 4));
+		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(7, 1, 4));
+		zombie.setNoAi(true);
+		companion.setTarget(zombie);
+
+		helper.runAfterDelay(40, () -> {
+			String tail = companion.getDebugTracker().tailText(400);
+			helper.assertFalse(tail.contains("strict kite"),
+					Component.literal("an unarmed companion must not strict-kite, tail:\n" + tail));
+			helper.assertTrue(tail.contains("combat/approach") || tail.contains("combat/attack"),
+					Component.literal("an unarmed companion must close in and fight, tail:\n" + tail));
+			helper.succeed();
+		});
+	}
+
+	/** Item 8: drinking a potion hands the glass bottle back. */
+	@GameTest(maxTicks = 90)
+	public void drinkingPotionReturnsGlassBottle(GameTestHelper helper) {
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
+		ItemStack potion = new ItemStack(Items.POTION);
+		potion.set(DataComponents.POTION_CONTENTS, new PotionContents(Potions.STRENGTH));
+		companion.getInventory().setItem(0, potion);
+		helper.assertTrue(companion.beginConsume(0),
+				Component.literal("the strength potion must be consumable"));
+
+		helper.runAfterDelay(50, () -> {
+			boolean bottle = false;
+			for (int slot = 0; slot < CompanionEntity.INVENTORY_SIZE; slot++) {
+				if (companion.getInventory().getItem(slot).is(Items.GLASS_BOTTLE)) {
+					bottle = true;
+					break;
+				}
+			}
+			helper.assertTrue(bottle,
+					Component.literal("a finished drink must leave a glass bottle behind"));
+			helper.succeed();
+		});
+	}
+
+	/** Item 9: scanGap sees the jump from one block behind the lip. */
+	@GameTest(maxTicks = 30)
+	public void scanGapSeesTheGapFromBehindTheLip(GameTestHelper helper) {
+		// Platform x=0..2, void x=3..5, landing x=6 — all on z=4.
+		for (int x = 0; x <= 2; x++) {
+			helper.setBlock(new BlockPos(x, 0, 4), Blocks.STONE);
+		}
+		helper.setBlock(new BlockPos(6, 0, 4), Blocks.STONE);
+
+		// Standing on the SECOND-to-last platform block: the old scan
+		// stopped at the solid block in front and missed the gap entirely.
+		HazardScanner.GapResult fromBehind = HazardScanner.scanGap(
+				helper.getLevel(), new BlockPos(1, 1, 4), new Vec3(1.0D, 0.0D, 0.0D));
+		helper.assertTrue(fromBehind.jump(),
+				Component.literal("a 3-block gap must be seen from behind the lip, got " + fromBehind));
+		helper.assertTrue(fromBehind.gapLength() == 3,
+				Component.literal("the gap must measure 3 blocks, got " + fromBehind.gapLength()));
+		helper.assertTrue(fromBehind.landing().equals(new BlockPos(6, 1, 4)),
+				Component.literal("the landing must be (6,1,4), got " + fromBehind.landing()));
+
+		// Flat ground is still not a jump.
+		for (int x = 0; x <= 7; x++) {
+			helper.setBlock(new BlockPos(x, 0, 1), Blocks.STONE);
+		}
+		HazardScanner.GapResult flat = HazardScanner.scanGap(
+				helper.getLevel(), new BlockPos(0, 1, 1), new Vec3(1.0D, 0.0D, 0.0D));
+		helper.assertFalse(flat.jump(),
+				Component.literal("flat ground must never report a jump, got " + flat));
+		helper.succeed();
+	}
+
+	/** Item 10: the glide may only steer inside its published clamps. */
+	@GameTest(maxTicks = 40)
+	public void elytraSteeringStaysInsideItsClamps(GameTestHelper helper) {
+		helper.assertTrue(CompanionEntity.ELYTRA_MAX_YAW_PER_TICK == 10.0F,
+				Component.literal("the glide yaw must be capped at 10 deg/tick, got "
+						+ CompanionEntity.ELYTRA_MAX_YAW_PER_TICK));
+		helper.assertTrue(CompanionEntity.ELYTRA_MAX_PITCH == 15.0F,
+				Component.literal("the glide pitch band must be +/-15, got "
+						+ CompanionEntity.ELYTRA_MAX_PITCH));
+		helper.assertTrue(CompanionEntity.ELYTRA_FLARE_PITCH == -25.0F,
+				Component.literal("the touchdown flare must be -25, got "
+						+ CompanionEntity.ELYTRA_FLARE_PITCH));
+		helper.assertTrue(CompanionEntity.ELYTRA_PRUNE_DISTANCE == 6.0D,
+				Component.literal("breadcrumbs must prune inside 6 blocks, got "
+						+ CompanionEntity.ELYTRA_PRUNE_DISTANCE));
+		helper.assertTrue(CompanionEntity.ELYTRA_LOOKAHEAD_BLOCKS == 8.0D,
+				Component.literal("the touchdown look-ahead must be 8 blocks, got "
+						+ CompanionEntity.ELYTRA_LOOKAHEAD_BLOCKS));
+
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
+		Player owner = helper.makeMockPlayer(GameType.SURVIVAL);
+		try {
+			Field trailField = CompanionEntity.class.getDeclaredField("elytraTrail");
+			trailField.setAccessible(true);
+			@SuppressWarnings("unchecked")
+			ArrayDeque<Vec3> trail = (ArrayDeque<Vec3>) trailField.get(companion);
+			trail.clear();
+			Vec3 near = companion.position().add(1.0D, 0.0D, 0.0D);
+			Vec3 away = companion.position().subtract(owner.position());
+			if (away.lengthSqr() < 1.0E-4) {
+				away = new Vec3(1.0D, 0.0D, 0.0D);
+			}
+			Vec3 far = owner.position().add(away.normalize().scale(30.0D));
+			trail.addLast(near);
+			trail.addLast(far);
+			Method prune = CompanionEntity.class.getDeclaredMethod(
+					"pruneElytraTrail", LivingEntity.class);
+			prune.setAccessible(true);
+			prune.invoke(companion, owner);
+			helper.assertTrue(trail.size() == 1,
+					Component.literal("only the distant, still-relevant breadcrumb may survive, got "
+							+ trail));
+			helper.assertTrue(trail.peekFirst() != null
+							&& trail.peekFirst().distanceTo(far) < 1.0E-3,
+					Component.literal("the surviving breadcrumb must be the far one, got " + trail));
+		} catch (ReflectiveOperationException error) {
+			helper.assertTrue(false, Component.literal("breadcrumb reflection failed: " + error));
+		}
 		helper.succeed();
 	}
 }

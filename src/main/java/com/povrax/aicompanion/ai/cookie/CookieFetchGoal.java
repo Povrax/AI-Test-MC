@@ -8,6 +8,7 @@ import com.povrax.aicompanion.ai.locomotion.ParkourDriver;
 import com.povrax.aicompanion.entity.CompanionEntity;
 
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.goal.Goal;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.phys.Vec3;
@@ -47,14 +48,31 @@ public final class CookieFetchGoal extends Goal {
 		return true;
 	}
 
+	/**
+	 * Owner distance beyond which an already-free companion is treated as
+	 * "actively chasing a distant owner" and the fetch waits (round-2
+	 * spec item 2). A STAY/SIT companion is never chasing, so the override
+	 * always applies there.
+	 */
+	private static final double OWNER_CHASE_DEFERRAL_DISTANCE = 16.0D;
+
 	@Override
 	public boolean canUse() {
-		if (this.companion.isMovementLocked()) {
-			return false;
-		}
+		// Round-2 spec item 2: a glinted TestCookie within the 32-block
+		// detection radius overrides STAY/SIT — the old movement-lock
+		// early-return is gone; the hold is released in start() and
+		// restored in stop(), so the stance itself never changes.
 		this.cookie = TestCookie.findNearby(this.companion.level(), this.companion.blockPosition(),
 				TestCookie.DETECTION_RADIUS);
-		return this.cookie != null;
+		if (this.cookie == null) {
+			return false;
+		}
+		if (this.companion.isCombatEngaged()) {
+			return false;
+		}
+		LivingEntity owner = this.companion.getOwner();
+		return this.companion.isMovementLocked() || owner == null
+				|| this.companion.distanceTo(owner) <= OWNER_CHASE_DEFERRAL_DISTANCE;
 	}
 
 	@Override
@@ -65,11 +83,16 @@ public final class CookieFetchGoal extends Goal {
 	@Override
 	public void start() {
 		this.timeToRecalcPath = 0;
+		// Round-2 spec item 2: walk the STAY/SIT hold open for the fetch.
+		this.companion.releaseSitHold(false);
 		this.tracker().record(this.companion.tickCount, "cookie", "chasing test cookie");
 	}
 
 	@Override
 	public void stop() {
+		// Round-2 spec item 2: the previous STAY/SIT stance comes back as
+		// soon as the fetch ends (collected, lost, or interrupted).
+		this.companion.restoreSitHold();
 		this.cookie = null;
 		this.timeToRecalcPath = 0;
 		this.companion.getNavigation().stop();

@@ -181,7 +181,11 @@ public class CompanionFollowGoal extends Goal {
 		// Phase 5 (spec 5B item 8) + polish item 3: chasing an owner beyond
 		// BHOP_CHASE_DISTANCE while sprinting chains safe sprint+jump hops.
 		double chaseDistance = this.companion.distanceTo(owner);
-		if (chaseDistance > BHOP_CHASE_DISTANCE && this.sprinting
+		// Round-2 spec item 4: only hop with runway left AND a body that
+		// has finished turning — otherwise node-to-node steering.
+		if (chaseDistance > BHOP_CHASE_DISTANCE
+				&& chaseDistance >= CompanionLocomotion.BHOP_MIN_DESTINATION_DISTANCE
+				&& this.sprinting
 				&& CompanionLocomotion.tryBhop(this.companion, 0.42D)) {
 			tracker.record(this.companion.tickCount, "follow",
 					"bhop toward owner (" + (Math.round(chaseDistance * 10.0) / 10.0) + " blocks)");

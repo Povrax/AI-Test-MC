@@ -218,7 +218,12 @@ public class CompanionInventoryScreen extends AbstractContainerScreen<CompanionM
 	 * CURRENT stance — "Stay" while held (seated or STAY), "Follow" otherwise.
 	 */
 	private Component followLabel() {
-		return Component.literal(this.stanceLabel() == CompanionEntity.STANCE_STAY ? "Stay" : "Follow");
+		// Round-2 spec item 1: a seated companion (STANCE_SIT) still reads
+		// "Stay" — the button keeps toggling STAY &harr; FOLLOW only.
+		int stance = this.stanceLabel();
+		boolean holding = stance == CompanionEntity.STANCE_STAY
+				|| stance == CompanionEntity.STANCE_SIT;
+		return Component.literal(holding ? "Stay" : "Follow");
 	}
 
 	/** Three-way combat stance label (spec 6 item 1). */

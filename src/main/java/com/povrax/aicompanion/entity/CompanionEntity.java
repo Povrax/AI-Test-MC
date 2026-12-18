@@ -63,6 +63,7 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.level.pathfinder.PathType;
 import net.minecraft.world.entity.ai.goal.FloatGoal;
 import net.minecraft.world.entity.ai.goal.WrappedGoal;
@@ -112,6 +113,13 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	public static final int STANCE_FOLLOW = 0;
 	/** Movement stance: hold position — no walking, no following (spec 6 item 1). */
 	public static final int STANCE_STAY = 1;
+	/**
+	 * Round-2 spec item 1: movement stance for "sit". A right-click orders
+	 * the companion down; the GUI button still reports it as "Stay", so the
+	 * screen keeps a two-way STAY &harr; FOLLOW toggle while the entity
+	 * itself now distinguishes an upright hold from a seated pose.
+	 */
+	public static final int STANCE_SIT = 2;
 	/** GUI setting id: ground-item pickup toggle (spec 6 item 2). */
 	public static final int SETTING_PICKUP = 0;
 	/** GUI setting id: best-gear auto-equip toggle (spec 6 item 2). */
@@ -301,12 +309,14 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	}
 
 	/**
-	 * Sets the movement stance. Moving into {@link #STANCE_STAY} cancels
-	 * navigation and any in-flight parkour route so the companion stops
-	 * where it stands (spec 6 item 1).
+	 * Sets the movement stance (round-2 spec item 1: FOLLOW / STAY / SIT).
+	 * Moving into a holding stance cancels navigation and any in-flight
+	 * parkour route so the companion stops where it stands.
 	 */
 	public void setStance(int stance) {
-		int clamped = stance == STANCE_STAY ? STANCE_STAY : STANCE_FOLLOW;
+		int clamped = stance == STANCE_STAY ? STANCE_STAY
+				: stance == STANCE_SIT ? STANCE_SIT
+				: STANCE_FOLLOW;
 		if (this.getStance() == clamped) {
 			return;
 		}
@@ -320,7 +330,7 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 			this.setOrderedToSit(false);
 			return;
 		}
-		if (clamped == STANCE_STAY) {
+		if (clamped == STANCE_STAY || clamped == STANCE_SIT) {
 			this.getNavigation().stop();
 			this.setParkourRoute(null);
 			this.jumping = false;
@@ -329,11 +339,55 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 
 	/**
 	 * True when no walking goal may run: the companion is either seated
-	 * ({@link #isOrderedToSit()}) or holding a STAY stance (spec 6 item 1).
+	 * ({@link #isOrderedToSit()}) or holding a STAY/SIT stance.
 	 * Sit/stand still wins over stance so the two can never disagree.
+	 * Round-2 spec items 1 + 2: a live hold release (combat stand-up,
+	 * glinted TestCookie fetch) opens the gate WITHOUT changing stance.
 	 */
 	public boolean isMovementLocked() {
+		if (this.holdReleased) {
+			return false;
+		}
 		return this.isOrderedToSit() || this.isStanceStay();
+	}
+
+	/** True while a temporary stand-up has the sit order parked open. */
+	public boolean isTemporaryStandUp() {
+		return this.temporaryStandUp;
+	}
+
+	/**
+	 * Round-2 spec items 1 + 2: release the sit/STAY hold without losing
+	 * the stance. A seated companion stands (pose only — the stance stays
+	 * SIT so it re-sits later) and navigation is allowed to run again.
+	 */
+	public void releaseSitHold() {
+		this.releaseSitHold(true);
+	}
+
+	/** @param byCombat true when a live threat owns this release. */
+	public void releaseSitHold(boolean byCombat) {
+		if (this.isOrderedToSit()) {
+			this.temporaryStandUp = true;
+			this.setOrderedToSit(false);
+		}
+		this.holdReleased = true;
+		this.holdReleasedByCombat = byCombat;
+	}
+
+	/**
+	 * Restores the hold released by {@link #releaseSitHold()}: the
+	 * companion re-sits when the SIT stance was only parked open.
+	 */
+	public void restoreSitHold() {
+		this.holdReleased = false;
+		this.holdReleasedByCombat = false;
+		if (this.temporaryStandUp) {
+			this.temporaryStandUp = false;
+			if (this.getStance() == STANCE_SIT && !this.isOrderedToSit()) {
+				this.setOrderedToSit(true);
+			}
+		}
 	}
 
 	// ------------------------------------------------------------------
@@ -578,7 +632,8 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 
 			@Override
 			public boolean canUse() {
-				return CompanionEntity.this.isAggressive() && super.canUse();
+				return CompanionEntity.this.isAggressive() && super.canUse()
+						&& CompanionEntity.this.isViableTarget(this.target);
 			}
 
 			@Override
@@ -586,10 +641,62 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 				// NEUTRAL drops an acquired monster the moment it is no
 				// longer hunting us or our owner (spec 6 item 1).
 				return super.canContinueToUse()
+						&& CompanionEntity.this.isViableTarget(CompanionEntity.this.getTarget())
 						&& (CompanionEntity.this.isAggressive()
 							|| CompanionEntity.this.isNeutralThreat(CompanionEntity.this.getTarget()));
 			}
 		});
+	}
+
+	/**
+	 * Round-2 spec item 3: a candidate is only viable when it sits within
+	 * {@value #TARGET_Y_TOLERANCE} blocks vertically OR a direct raycast
+	 * can see it. Without this the scan happily locks onto a monster
+	 * through the floor or the ceiling.
+	 */
+	public boolean isViableTarget(@Nullable LivingEntity target) {
+		if (target == null || !target.isAlive()) {
+			return false;
+		}
+		if (Math.abs(target.getY() - this.getY()) <= TARGET_Y_TOLERANCE) {
+			return true;
+		}
+		return this.getSensing().hasLineOfSight(target);
+	}
+
+	/**
+	 * Round-2 spec item 3: a target the companion cannot path to for
+	 * {@value #TARGET_PATH_FAIL_DROP_TICKS} consecutive ticks is dropped,
+	 * so a walled-in monster can never pin the companion to a dead fight.
+	 * Probed every {@value #TARGET_PATH_PROBE_INTERVAL} ticks to keep the
+	 * pathfinder off the per-tick AI budget.
+	 */
+	private void tickTargetPathWatch() {
+		LivingEntity target = this.getTarget();
+		if (target == null || !target.isAlive()) {
+			this.targetPathFailTicks = 0;
+			this.targetPathProbeCooldown = 0;
+			return;
+		}
+		if (this.targetPathProbeCooldown > 0) {
+			this.targetPathProbeCooldown--;
+			return;
+		}
+		this.targetPathProbeCooldown = TARGET_PATH_PROBE_INTERVAL - 1;
+		boolean reachable = this.isViableTarget(target)
+				|| this.getNavigation().createPath(target, 1) != null;
+		if (reachable) {
+			this.targetPathFailTicks = 0;
+			return;
+		}
+		this.targetPathFailTicks += TARGET_PATH_PROBE_INTERVAL;
+		if (this.targetPathFailTicks >= TARGET_PATH_FAIL_DROP_TICKS) {
+			this.targetPathFailTicks = 0;
+			this.debugTracker.record(this.tickCount, "target",
+					"unreachable for " + TARGET_PATH_FAIL_DROP_TICKS
+							+ " ticks — dropping " + target.getName().getString());
+			this.setTarget(null);
+		}
 	}
 
 	// ------------------------------------------------------------------
@@ -752,13 +859,18 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		if (this.isOrderedToSit()) {
 			this.jumping = false;
 			this.getNavigation().stop();
-			// Phase 6 (spec 6 item 1): sitting is a hold order — the GUI
-			// button must read "Stay" while the companion is seated.
-			this.entityData.set(DATA_MOVEMENT_STANCE, STANCE_STAY);
+			// Round-2 spec item 1: sitting is the SIT stance. An explicit
+			// sit order also cancels any parked-open temporary stand-up so
+			// the hold can never disagree with the pose.
+			this.temporaryStandUp = false;
+			this.entityData.set(DATA_MOVEMENT_STANCE, STANCE_SIT);
 		} else {
-			// Standing up always restores FOLLOW (spec 6 item 1) so the
-			// companion resumes chasing the owner without a GUI round-trip.
-			this.entityData.set(DATA_MOVEMENT_STANCE, STANCE_FOLLOW);
+			// Standing up restores FOLLOW (spec 6 item 1) so the companion
+			// resumes chasing the owner without a GUI round-trip — unless
+			// the stand-up is temporary (combat / cookie fetch), which must
+			// leave the SIT stance in place for the later re-sit.
+			this.entityData.set(DATA_MOVEMENT_STANCE,
+					this.temporaryStandUp ? STANCE_SIT : STANCE_FOLLOW);
 			// Standing up always cancels the running emote (spec item 1):
 			// a lingering SIT_DOWN would keep driving the seated pose.
 			this.stopEmote();
@@ -928,10 +1040,37 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		} else {
 			this.inventory.setItem(SLOT_OFFHAND, invOff);
 		}
+		// Round-2 spec item 8: drinking a potion hands the empty bottle
+		// back (stored in the backpack, dropped when it is full).
+		if (offBefore.getItem() == Items.POTION) {
+			this.storeOrDropEmptyBottle();
+		}
 		// Vanilla only applies food nutrition to players (spec 5B item 9).
 		if (food != null) {
 			this.foodData.applyConsumedFood(food);
 		}
+	}
+
+	/**
+	 * Round-2 spec item 8: returns the {@link Items#GLASS_BOTTLE} left
+	 * over after a drink — first free backpack slot, else stacking onto
+	 * bottles already there, else dropped beside the companion.
+	 */
+	private void storeOrDropEmptyBottle() {
+		ItemStack bottle = new ItemStack(Items.GLASS_BOTTLE);
+		for (int slot = 0; slot < INVENTORY_SIZE; slot++) {
+			ItemStack stack = this.inventory.getItem(slot);
+			if (stack.isEmpty()) {
+				this.inventory.setItem(slot, bottle);
+				return;
+			}
+			if (stack.getItem() == Items.GLASS_BOTTLE
+					&& stack.getCount() < stack.getMaxStackSize()) {
+				stack.grow(1);
+				return;
+			}
+		}
+		this.spawnAtLocation(bottle);
 	}
 
 	/** Periodic GENERIC_EAT / GENERIC_DRINK + crumb particles (spec 5B item 9). */
@@ -1020,7 +1159,9 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 				this.entityData.set(DATA_FOOD_LEVEL, this.foodData.getFoodLevel());
 				this.entityData.set(DATA_FOOD_SATURATION, this.foodData.getSaturation());
 				this.entityData.set(DATA_FOOD_EXHAUSTION, this.foodData.getExhaustion());
-				if (this.isConsuming() && this.tickCount % 4 == 0) {
+				// Round-2 spec item 8: the crumb / sound cadence drops from
+				// every 4 ticks to every 10 so eating is not a machine gun.
+				if (this.isConsuming() && this.tickCount % 10 == 0) {
 					this.playConsumeTickEffects();
 				}
 				// Phase 6 polish (spec 1.21.4 item 1, CRITICAL): a dying
@@ -1046,6 +1187,41 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	}
 
 	/**
+	 * Round-2 spec item 1: a companion that is sitting (SIT) or holding
+	 * (STAY) stands up the moment a fight starts while its combat mode is
+	 * NEUTRAL or AGGRESSIVE, and re-sits once the threats have been gone
+	 * for {@value #SIT_RESIT_DELAY_TICKS} ticks. PASSIVE never breaks the
+	 * hold. The release only parks the hold open — the stance itself is
+	 * untouched, so the GUI and the pose both come back on their own.
+	 */
+	private void tickCombatStandUp() {
+		boolean holding = this.isOrderedToSit() || this.isTemporaryStandUp()
+				|| this.holdReleased || this.isStanceStay();
+		if (!holding) {
+			this.sitThreatClearTicks = 0;
+			return;
+		}
+		LivingEntity target = this.getTarget();
+		boolean threat = this.getCombatMode() != COMBAT_MODE_PASSIVE
+				&& target != null && target.isAlive();
+		if (threat) {
+			this.sitThreatClearTicks = 0;
+			this.releaseSitHold();
+			return;
+		}
+		if (!this.holdReleasedByCombat) {
+			// A fetch (or any non-combat release) owns the hold — the
+			// companion re-sits when that goal stops, not on a timer.
+			this.sitThreatClearTicks = 0;
+			return;
+		}
+		if (++this.sitThreatClearTicks >= SIT_RESIT_DELAY_TICKS) {
+			this.sitThreatClearTicks = 0;
+			this.restoreSitHold();
+		}
+	}
+
+	/**
 	 * Phase 6 (spec 6 item 1): central stance / mode enforcement, run once
 	 * per server tick.
 	 *
@@ -1063,6 +1239,8 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 				this.setTarget(null);
 			}
 		}
+		this.tickCombatStandUp();
+		this.tickTargetPathWatch();
 		if (!this.isMovementLocked()) {
 			return;
 		}
@@ -1092,6 +1270,37 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	 */
 	/** Ticks left until the next firework boost while gliding (spec 6 item 7c). */
 	private int elytraRocketCooldown = 0;
+	/**
+	 * Round-2 spec items 1 + 2: true while a live hold release (combat
+	 * stand-up, glinted TestCookie fetch) lets a STAY/SIT companion walk.
+	 */
+	private boolean holdReleased = false;
+	/** True while a SIT order is parked open for a temporary stand-up. */
+	private boolean temporaryStandUp = false;
+	/**
+	 * True when the current hold release belongs to combat — only then may
+	 * the 40-tick stand-down re-sit the companion. A glinted-TestCookie
+	 * fetch owns its release separately and restores it in the goal's stop().
+	 */
+	private boolean holdReleasedByCombat = false;
+	/** Ticks the sit/STAY hold has been free of threats (re-sit timer). */
+	private int sitThreatClearTicks = 0;
+	/**
+	 * Round-2 spec item 3: a scan target more than this many blocks above
+	 * or below the companion is only kept while a raycast can see it —
+	 * no more X-ray targeting through floors and ceilings.
+	 */
+	private static final double TARGET_Y_TOLERANCE = 3.5D;
+	/** Round-2 spec item 3: consecutive unreachable ticks before a drop. */
+	private static final int TARGET_PATH_FAIL_DROP_TICKS = 40;
+	/** Round-2 spec item 3: path-probe cadence for the drop timer. */
+	private static final int TARGET_PATH_PROBE_INTERVAL = 10;
+	/** Round-2 spec item 3: ticks the current target has failed to path. */
+	private int targetPathFailTicks = 0;
+	/** Round-2 spec item 3: ticks until the next reachability probe. */
+	private int targetPathProbeCooldown = 0;
+	/** Ticks a parked sit order must stay clear before the companion re-sits. */
+	private static final int SIT_RESIT_DELAY_TICKS = 40;
 	/** Phase 6 polish (spec 1.21.4 item 10b): owner airborne breadcrumb trail. */
 	private final ArrayDeque<Vec3> elytraTrail = new ArrayDeque<>();
 	/** Tick counter that spaces the breadcrumb samples every 5 ticks. */
@@ -1103,7 +1312,15 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	/** Breadcrumb steering awareness (spec item 10b): 96 blocks. */
 	private static final double ELYTRA_TRAIL_RANGE = 96.0D;
 	/** Forward lookahead that triggers the pre-touchdown flare. */
-	private static final double ELYTRA_LOOKAHEAD_BLOCKS = 6.0D;
+	public static final double ELYTRA_LOOKAHEAD_BLOCKS = 8.0D;
+	/** Round-2 spec item 10: breadcrumbs closer than this are dead weight. */
+	public static final double ELYTRA_PRUNE_DISTANCE = 6.0D;
+	/** Round-2 spec item 10: hard per-tick yaw ceiling while gliding. */
+	public static final float ELYTRA_MAX_YAW_PER_TICK = 10.0F;
+	/** Round-2 spec item 10: pitch band toward the owner while gliding. */
+	public static final float ELYTRA_MAX_PITCH = 15.0F;
+	/** Round-2 spec item 10: nose-up pitch used when the ground is close. */
+	public static final float ELYTRA_FLARE_PITCH = -25.0F;
 
 	/**
 	 * Phase 6 (spec 6 item 7c): air travel with the owner. While the owner
@@ -1164,11 +1381,42 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	/** Records the owner's airborne position every 5 ticks (spec item 10b). */
 	private void recordElytraBreadcrumb(LivingEntity owner) {
 		if (this.elytraTrailTick++ % ELYTRA_TRAIL_INTERVAL_TICKS != 0) {
+			this.pruneElytraTrail(owner);
 			return;
 		}
 		this.elytraTrail.addLast(owner.position());
 		while (this.elytraTrail.size() > ELYTRA_TRAIL_MAX_POINTS) {
 			this.elytraTrail.removeFirst();
+		}
+		this.pruneElytraTrail(owner);
+	}
+
+	/**
+	 * Round-2 spec item 10: breadcrumbs within {@value #ELYTRA_PRUNE_DISTANCE}
+	 * blocks of the body, and any point sitting behind the owner as seen
+	 * from here, are dropped. Stale waypoints are exactly what fed the old
+	 * Mevlana spin — the glide may only ever steer at live trail.
+	 */
+	private void pruneElytraTrail(LivingEntity owner) {
+		if (this.elytraTrail.isEmpty()) {
+			return;
+		}
+		Vec3 ownerPos = owner.position();
+		double ownerToCompanionX = this.getX() - ownerPos.x;
+		double ownerToCompanionZ = this.getZ() - ownerPos.z;
+		var iterator = this.elytraTrail.iterator();
+		while (iterator.hasNext()) {
+			Vec3 point = iterator.next();
+			double dx = point.x - this.getX();
+			double dy = point.y - this.getY();
+			double dz = point.z - this.getZ();
+			boolean nearBody = dx * dx + dy * dy + dz * dz
+					< ELYTRA_PRUNE_DISTANCE * ELYTRA_PRUNE_DISTANCE;
+			boolean behindOwner = (point.x - ownerPos.x) * ownerToCompanionX
+					+ (point.z - ownerPos.z) * ownerToCompanionZ < 0.0D;
+			if (nearBody || behindOwner) {
+				iterator.remove();
+			}
 		}
 	}
 
@@ -1201,10 +1449,28 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		float targetYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
 		float targetPitch = horizontal < 1.0E-3 ? 0.0F
 				: (float) -Math.toDegrees(Math.atan2(dy, horizontal));
-		targetPitch = Math.max(-35.0F, Math.min(20.0F, targetPitch));
-		float yaw = lerpAngle(0.25F, this.getYRot(), targetYaw);
+		// Round-2 spec item 10: pitch toward the owner inside ±15° and
+		// never swing the body more than 10° in a single tick — the old
+		// 25% lerp could snap 90°+ and spin the glide in place.
+		targetPitch = Math.max(-ELYTRA_MAX_PITCH, Math.min(ELYTRA_MAX_PITCH, targetPitch));
+		float yaw = lerpAngleClamped(0.25F, this.getYRot(), targetYaw,
+				ELYTRA_MAX_YAW_PER_TICK);
 		float pitch = this.getXRot() + (targetPitch - this.getXRot()) * 0.25F;
-		this.setRot(yaw, Math.max(-40.0F, Math.min(30.0F, pitch)));
+		pitch = Math.max(-ELYTRA_MAX_PITCH, Math.min(ELYTRA_MAX_PITCH, pitch));
+		this.setRot(yaw, pitch);
+	}
+
+	/** Shortest-path interpolation hard-capped at {@code maxStep} degrees. */
+	private static float lerpAngleClamped(float delta, float current,
+			float target, float maxStep) {
+		float diff = ((target - current) % 360.0F + 540.0F) % 360.0F - 180.0F;
+		float step = diff * delta;
+		if (step > maxStep) {
+			step = maxStep;
+		} else if (step < -maxStep) {
+			step = -maxStep;
+		}
+		return current + step;
 	}
 
 	/** Shortest-path angle interpolation in degrees. */
@@ -1225,13 +1491,21 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		if (look.lengthSqr() < 1.0E-4) {
 			return;
 		}
+		// Round-2 spec item 10: ground OR water within 8 blocks of the
+		// nose (or straight down) means touchdown is imminent — hold the
+		// flare pitch of -25° and burn a rocket to shed the impact.
 		Vec3 to = from.add(look.scale(ELYTRA_LOOKAHEAD_BLOCKS));
-		ClipContext context = new ClipContext(from, to,
-				ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, this);
-		if (this.level().clip(context).getType() == HitResult.Type.MISS) {
+		ClipContext forward = new ClipContext(from, to,
+				ClipContext.Block.COLLIDER, ClipContext.Fluid.ANY, this);
+		ClipContext downward = new ClipContext(from,
+				from.subtract(0.0D, ELYTRA_LOOKAHEAD_BLOCKS, 0.0D),
+				ClipContext.Block.COLLIDER, ClipContext.Fluid.ANY, this);
+		boolean groundAhead = this.level().clip(forward).getType() != HitResult.Type.MISS;
+		boolean groundBelow = this.level().clip(downward).getType() != HitResult.Type.MISS;
+		if (!groundAhead && !groundBelow) {
 			return;
 		}
-		this.setRot(this.getYRot(), Math.max(-45.0F, Math.min(0.0F, this.getXRot() - 15.0F)));
+		this.setRot(this.getYRot(), ELYTRA_FLARE_PITCH);
 		this.boostWithFirework("flare before touchdown");
 	}
 
@@ -1473,8 +1747,20 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 				// NEUTRAL stance keeps the fight alive until it is over.
 				if (source.getEntity() instanceof LivingEntity livingAttacker) {
 					this.lastThreatHitTick = this.tickCount;
-					if (this.isNeutral() && this.getTarget() == null) {
+					// Round-2 spec item 1: NEUTRAL retaliation fires in
+					// FOLLOW, STAY and SIT alike — the hold is released so
+					// the combat goal can actually path to the attacker.
+					boolean retaliate = this.getCombatMode() == COMBAT_MODE_NEUTRAL
+							&& (this.isNeutralThreat(livingAttacker)
+									|| livingAttacker == this.getOwner());
+					if ((this.isNeutral() || retaliate) && this.getTarget() == null) {
 						this.setTarget(livingAttacker);
+					}
+					if (this.getCombatMode() != COMBAT_MODE_PASSIVE) {
+						// Standing up is unconditional here: AGGRESSIVE may
+						// not have acquired the attacker yet, and a passive
+						// companion must still keep its hold.
+						this.releaseSitHold();
 					}
 				}
 				String attacker = source.getEntity() != null
