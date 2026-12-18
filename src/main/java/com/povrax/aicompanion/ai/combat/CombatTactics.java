@@ -38,14 +38,25 @@ public final class CombatTactics {
 	public static final double NEAREST_HOSTILE_RADIUS = 4.5;
 	/** Standard-mob kite ring (spec 3B item 4): vanilla-pace targets (0.23–0.25). */
 	public static final double KITE_RING_STANDARD = 3.8;
-	/** Fast / baby / leap-mob kite ring (spec 3B item 4): expanded to 5.0. */
-	public static final double KITE_RING_FAST = 5.0;
+	/**
+	 * Fast / teleporting kite ring (spec 3B item 4, widened by the
+	 * 1.21.4 polish item 6): Endermen, baby zombies, vindicators and
+	 * spiders all sit at speed >= {@value #FAST_TARGET_SPEED}, so they
+	 * force this wider 5.5-block ring.
+	 */
+	public static final double KITE_RING_FAST = 5.5;
 	/** Movement speed at or above which a target counts as fast (spec: 0.28). */
 	public static final double FAST_TARGET_SPEED = 0.28;
 	/** Escape rays must clear this many blocks (spec 3B item 5): 3.5. */
 	public static final double ESCAPE_RAY_LENGTH = 3.5;
 	/** Health ratio below which the PvP healing retreat starts (spec 3B item 6): 50%. */
 	public static final double HEAL_HEALTH_RATIO = 0.50;
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 5): below this health the companion
+	 * ACTIVELY uses a healing item — splash Healing/Regen at its feet,
+	 * drink it, or eat a golden apple — on a rolling 60-tick cooldown.
+	 */
+	public static final double HEAL_ACTION_RATIO = 0.65;
 	/** Sprint-retreat distance while healing (spec 3B item 6): 6.5 blocks. */
 	public static final double HEAL_RETREAT_DISTANCE = 6.5;
 	/** Spear / trident strike reach (spec 5B item 8). */
@@ -61,9 +72,14 @@ public final class CombatTactics {
 	/** Chase speed bands (spec 5B item 8): sprint at/above this, bhop beyond BHOP_DISTANCE. */
 	public static final double WALK_BAND = 3.5;
 	/** Above this chase distance a fast target gets the sprint+jump bhop chain. */
-	public static final double BHOP_DISTANCE = 7.0;
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 3): APPROACH starts chaining
+	 * sprint-jumps beyond this distance. Was 7.0 with a one-off 35%
+	 * charge roll on top — both the band and the roll are gone.
+	 */
+	public static final double BHOP_DISTANCE = 4.5;
 	/** Once-per-engagement chance to run the aggressive bhop charge (spec 5B item 8). */
-	public static final float BHOP_CHARGE_CHANCE = 0.35F;
+
 	/** Full-draw bow velocity (getPowerForTime(20) * 3.0 = 3.0). */
 	public static final float ARROW_BASE_SPEED = 3.0F;
 	/** Target movement speed at or above which a chase target counts as fast (spec 5B item 8). */
@@ -121,10 +137,6 @@ public final class CombatTactics {
 	}
 
 	/** Once-per-engagement aggressive bhop charge roll (spec 5B item 8): 35%. */
-	public static boolean rollBhopCharge(net.minecraft.util.RandomSource random) {
-		return random.nextFloat() < BHOP_CHARGE_CHANCE;
-	}
-
 	/**
 	 * Ballistic lead prediction (spec 5B item 7): flies for {@code distance / 3.0}
 	 * ticks, compensating the target's per-tick velocity plus the vanilla
@@ -261,9 +273,9 @@ public final class CombatTactics {
 	 * Kite ring for a target with this movement speed / baby flag
 	 * (spec 3B item 4): standard vanilla-pace mobs (0.23–0.25) hold
 	 * {@value #KITE_RING_STANDARD} blocks; fast or baby mobs (speed >=
-	 * {@value #FAST_TARGET_SPEED}, e.g. baby zombies 0.345, angry zombified
-	 * piglins 0.28, spiders 0.30, vindicators 0.35) force the expanded
-	 * {@value #KITE_RING_FAST}-block ring.
+	 * {@value #FAST_TARGET_SPEED}, e.g. baby zombies 0.345, Endermen,
+	 * spiders 0.30, vindicators 0.35) force the expanded
+	 * {@value #KITE_RING_FAST}-block ring (spec 1.21.4 item 6).
 	 */
 	public static double kiteRingDistance(double movementSpeed, boolean baby) {
 		return baby || movementSpeed >= FAST_TARGET_SPEED ? KITE_RING_FAST : KITE_RING_STANDARD;

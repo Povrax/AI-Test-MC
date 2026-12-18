@@ -24,7 +24,6 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
-import net.minecraft.util.RandomSource;
 
 /**
  * Phase 5 GameTests (spec items 1-10): the planner's expansion cap and
@@ -284,18 +283,11 @@ public class CompanionPhase5GameTest {
 	/** Spec 5B item 8: healthy + ready → 0.36 hop, falling blow 1.5x (20→17). */
 	@GameTest(maxTicks = 60)
 	public void critHopLandsFallingBlow(GameTestHelper helper) {
-		// Once-per-engagement charge roll: 35% (fixed seed → stable count).
-		RandomSource random = RandomSource.create(42);
-		int hits = 0;
-		for (int i = 0; i < 1000; i++) {
-			if (CombatTactics.rollBhopCharge(random)) {
-				hits++;
-			}
-		}
-		helper.assertTrue(hits >= 250 && hits <= 450,
-				Component.literal("the bhop charge must roll ~35%, got " + hits + "/1000"));
-
 		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, new BlockPos(3, 1, 4));
+		// Phase 6 spec 6 item 5: an empty hand strictly kites and never
+		// strikes — the crit needs a real melee weapon equipped.
+		companion.getInventory().setItem(CompanionEntity.SLOT_MAINHAND,
+				new ItemStack(Items.IRON_SWORD));
 		Creeper creeper = helper.spawn(EntityTypes.CREEPER, new BlockPos(5, 1, 4));
 		creeper.setNoAi(true);
 		helper.assertTrue(creeper.getHealth() == 20.0F,

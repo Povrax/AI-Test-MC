@@ -373,9 +373,23 @@ public final class ParkourPlanner {
 	 * a safe floor. Handles signed offsets: the interior is the rectangle
 	 * spanned from (0,0) to (offsetX, offsetZ) in both directions, minus
 	 * the two endpoints (takeoff block and landing block).
+	 *
+	 * <p>Phase 6 polish (spec 1.21.4 item 10a): a DIAGONAL jump is judged
+	 * only on the cells its actual trajectory crosses (t = 0.25 / 0.5 /
+	 * 0.75), never on the whole AABB rectangle — an off-axis corner block
+	 * must not veto a valid diagonal air-island hop.
 	 */
 	private static boolean rectangleIsFloorless(Level level, BlockPos from, int offsetX, int offsetZ,
 			Scratch scratch) {
+		if (offsetX != 0 && offsetZ != 0) {
+			for (BlockPos cell : diagonalTrajectoryCells(from, offsetX, offsetZ)) {
+				if (floorBlocksJump(level, from,
+						cell.getX() - from.getX(), cell.getZ() - from.getZ(), scratch)) {
+					return false;
+				}
+			}
+			return true;
+		}
 		int startX = Math.min(0, offsetX);
 		int endX = Math.max(0, offsetX);
 		int startZ = Math.min(0, offsetZ);
@@ -385,17 +399,50 @@ public final class ParkourPlanner {
 				if ((sx == 0 && sz == 0) || (sx == offsetX && sz == offsetZ)) {
 					continue;
 				}
-				Integer floor = cachedSafeFloor(level, from.offset(sx, 0, sz), from.getY(), scratch);
-				if (floor != null && floor >= from.getY() - 1) {
-					// Elevation-scoped (spec item 4): only a floor at or above
-					// from.getY() - 1 is a real ledge blocking the horizontal/
-					// diagonal jump. Deeper floors are depressions and never
-					// block gap jumps.
+				if (floorBlocksJump(level, from, sx, sz, scratch)) {
 					return false;
 				}
 			}
 		}
 		return true;
+	}
+
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 10a): the interior cells a DIAGONAL
+	 * jump actually flies through, sampled at t = 0.25 / 0.5 / 0.75 of the
+	 * takeoff->landing line. Deliberately NOT the whole AABB rectangle — an
+	 * off-axis corner block must not veto a valid diagonal air-island hop.
+	 * The takeoff and landing cells themselves are excluded.
+	 */
+	public static List<BlockPos> diagonalTrajectoryCells(BlockPos from, int offsetX, int offsetZ) {
+		List<BlockPos> cells = new ArrayList<>();
+		if (offsetX == 0 || offsetZ == 0) {
+			return cells;
+		}
+		double[] trajectory = {0.25D, 0.5D, 0.75D};
+		for (double t : trajectory) {
+			int sx = (int) Math.round(offsetX * t);
+			int sz = (int) Math.round(offsetZ * t);
+			if ((sx == 0 && sz == 0) || (sx == offsetX && sz == offsetZ)) {
+				continue;
+			}
+			BlockPos cell = from.offset(sx, 0, sz);
+			if (!cells.contains(cell)) {
+				cells.add(cell);
+			}
+		}
+		return cells;
+	}
+
+	/**
+	 * True when the column {@code (sx, sz)} relative to {@code from} holds a
+	 * ledge at or above {@code from.getY() - 1} — a real blocker for a
+	 * horizontal / diagonal gap jump. Deeper floors are depressions and
+	 * never block (spec item 4).
+	 */
+	private static boolean floorBlocksJump(Level level, BlockPos from, int sx, int sz, Scratch scratch) {
+		Integer floor = cachedSafeFloor(level, from.offset(sx, 0, sz), from.getY(), scratch);
+		return floor != null && floor >= from.getY() - 1;
 	}
 
 	/**

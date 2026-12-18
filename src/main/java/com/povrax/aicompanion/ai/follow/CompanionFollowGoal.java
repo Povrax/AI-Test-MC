@@ -35,6 +35,13 @@ public class CompanionFollowGoal extends Goal {
 	public static final double SPRINT_SPEED = CompanionSpeeds.SPRINT_NAV;
 	private static final double SPRINT_START_DISTANCE = 6.0;
 	private static final double WALK_DISTANCE = 4.0;
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 3): once the owner sits beyond this
+	 * many blocks while the companion is already sprinting, every step is
+	 * chained as a 0.42-Y / 0.36-forward sprint-jump instead of a single
+	 * hop per chase — the old 7.0 gate made the chain stall at mid range.
+	 */
+	public static final double BHOP_CHASE_DISTANCE = 5.0;
 
 	private final CompanionEntity companion;
 	private final PathNavigation navigation;
@@ -171,10 +178,10 @@ public class CompanionFollowGoal extends Goal {
 
 		this.companion.getLookControl().setLookAt(owner, 10.0F, this.companion.getMaxHeadXRot());
 
-		// Phase 5 (spec 5B item 8): chasing an owner beyond 7 blocks while
-		// sprinting chains safe sprint + jump bhop hops.
+		// Phase 5 (spec 5B item 8) + polish item 3: chasing an owner beyond
+		// BHOP_CHASE_DISTANCE while sprinting chains safe sprint+jump hops.
 		double chaseDistance = this.companion.distanceTo(owner);
-		if (chaseDistance > 7.0D && this.sprinting
+		if (chaseDistance > BHOP_CHASE_DISTANCE && this.sprinting
 				&& CompanionLocomotion.tryBhop(this.companion, 0.42D)) {
 			tracker.record(this.companion.tickCount, "follow",
 					"bhop toward owner (" + (Math.round(chaseDistance * 10.0) / 10.0) + " blocks)");

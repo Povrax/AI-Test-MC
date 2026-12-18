@@ -40,6 +40,20 @@ public final class CompanionLocomotion {
 	public static final double JUMP_SPEED_GAP_2 = 0.32;
 	public static final double JUMP_SPEED_GAP_3 = 0.40;
 	public static final double JUMP_SPEED_STEP_UP = 0.22;
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 3): forward component of a
+	 * deliberate sprint-jump. The launch is the vanilla shape — 0.42 Y
+	 * plus 0.36 blocks/tick of horizontal — so chained hops actually
+	 * cover ground instead of stalling at the sprint ceiling.
+	 */
+	public static final double BHOP_FORWARD_SPEED = 0.36D;
+	/**
+	 * Ticks after a deliberate sprint-jump during which
+	 * {@link #clampSprintSpeed} stays out of the way. The launch tick
+	 * itself still counts as "on the ground", so without this window the
+	 * ceiling would instantly trim the 0.36 forward back to 0.34.
+	 */
+	private static final int BHOP_GRACE_TICKS = 12;
 	private static final double JUMP_POWER = 0.46;
 	/**
 	 * Ascending gap jumps (rise >= 1 onto a platform) need more vertical
@@ -72,6 +86,31 @@ public final class CompanionLocomotion {
 		}
 		return JUMP_SPEED_GAP_3;
 	}
+
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 10a): launch speed for a gap whose
+	 * landing really sits {@code euclideanDistance} blocks away. Straight
+	 * gaps (euclid == Chebyshev gap) keep the calibrated ladder above;
+	 * diagonal hops scale up by the euclid/gap ratio and clamp to
+	 * [{@value #DIAGONAL_JUMP_SPEED_MIN}, {@value #DIAGONAL_JUMP_SPEED_MAX}].
+	 */
+	public static double jumpSpeedFor(int gapLength, double euclideanDistance) {
+		double base = jumpSpeedFor(gapLength);
+		if (gapLength < 1 || euclideanDistance <= gapLength + 1.0E-3) {
+			return base;
+		}
+		double scaled = base * (euclideanDistance / gapLength);
+		return Math.max(DIAGONAL_JUMP_SPEED_MIN, Math.min(DIAGONAL_JUMP_SPEED_MAX, scaled));
+	}
+
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 10a): diagonal jumps are scaled to
+	 * the TRUE Euclidean distance hypot(dx, dz) instead of the Chebyshev
+	 * gap count — a (2,2) hop covers 2.83 blocks, not 2 — and clamped to
+	 * the 0.34..0.42 band.
+	 */
+	public static final double DIAGONAL_JUMP_SPEED_MIN = 0.34D;
+	public static final double DIAGONAL_JUMP_SPEED_MAX = 0.42D;
 
 	/**
 	 * Air-boost ticks for a gap jump of {@code gapLength} blocks (spec item 2):
@@ -131,9 +170,24 @@ public final class CompanionLocomotion {
 	private double lastJumpY;
 	/** Consecutive launches from the same block without any Y-progress. */
 	private int stuckJumpCount;
+	/** Ticks left in the deliberate-sprint-jump grace window (spec item 3). */
+	private int bhopGraceTicks = 0;
+
+	/** Opens the sprint-ceiling grace window after a deliberate jump. */
+	public void noteBhopLaunch() {
+		this.bhopGraceTicks = BHOP_GRACE_TICKS;
+	}
+
+	/** True while a deliberate sprint-jump must keep its full speed. */
+	public boolean isBhopGraceActive() {
+		return this.bhopGraceTicks > 0;
+	}
 
 	public void tick(CompanionEntity companion) {
 		try {
+			if (this.bhopGraceTicks > 0) {
+				this.bhopGraceTicks--;
+			}
 			if (!companion.isAlive() || companion.isMovementLocked()) {
 				this.airBoostTicks = 0;
 				this.wasNarrow = false;
@@ -200,9 +254,15 @@ public final class CompanionLocomotion {
 						// Aim straight at the landing block's centre (x+0.5,
 						// z+0.5): diagonal approaches must not keep their
 						// raw motion heading and miss the landing column.
+						// Phase 6 polish (spec 1.21.4 item 10a): pass the true
+						// Euclidean takeoff->landing distance so diagonal hops
+						// scale their horizontal speed to hypot(dx, dz).
+						double euclidean = Math.hypot(
+								gap.landing().getX() - feet.getX(),
+								gap.landing().getZ() - feet.getZ());
 						this.launch(companion,
 								headingTowardLanding(companion, gap.landing(), heading),
-								gap.gapLength());
+								gap.gapLength(), false, euclidean);
 						tracker.record(tick, "parkour",
 								"gap jump (" + gap.gapLength() + " blocks) -> " + gap.landing().toShortString());
 					} else {
@@ -248,8 +308,8 @@ public final class CompanionLocomotion {
 	 * and airborne momentum are deliberately excluded.
 	 */
 	private void clampSprintSpeed(CompanionEntity companion) {
-		if (this.airBoostTicks > 0 || this.awaitingLanding) {
-			return; // deliberate parkour launch keeps its calibrated speed
+		if (this.airBoostTicks > 0 || this.awaitingLanding || this.bhopGraceTicks > 0) {
+			return; // deliberate parkour / sprint-jump launch keeps its speed
 		}
 		if (!companion.onGround() || !companion.getNavigation().isInProgress()) {
 			return; // airborne momentum (dodge, knockback) is left alone
@@ -268,10 +328,22 @@ public final class CompanionLocomotion {
 			if (companion.onGround()) {
 				if (this.leftGroundAfterLaunch) {
 					if (this.brakeOnLanding) {
-						Vec3 motion = companion.getDeltaMovement();
-						companion.setDeltaMovement(motion.x * 0.2, motion.y, motion.z * 0.2);
-						companion.syncMotion();
-						companion.getDebugTracker().record(companion.tickCount, "parkour", "landing brake (0.2x)");
+						// Phase 6 polish (spec 1.21.4 item 10c): the 0.2x brake
+						// fires ONLY when the companion came down inside the
+						// landing block's interior (0.25..0.75 of X and Z). An
+						// edge landing keeps its momentum instead of being
+						// snapped into the block centre — which is exactly what
+						// stalled 90-degree L-turns over lava pressure plates.
+						if (insideLandingInterior(companion)) {
+							Vec3 motion = companion.getDeltaMovement();
+							companion.setDeltaMovement(motion.x * 0.2, motion.y, motion.z * 0.2);
+							companion.syncMotion();
+							companion.getDebugTracker().record(companion.tickCount,
+									"parkour", "landing brake (0.2x)");
+						} else {
+							companion.getDebugTracker().record(companion.tickCount,
+									"parkour", "landing edge contact — brake skipped");
+						}
 					}
 					this.awaitingLanding = false;
 					this.landingWaitTicks = 0;
@@ -324,7 +396,17 @@ public final class CompanionLocomotion {
 	 * MIN_ASCENDING_SPEED of horizontal impulse.
 	 */
 	public void launch(CompanionEntity companion, Vec3 heading, int gapLength, boolean ascending) {
-		double speed = jumpSpeedFor(gapLength);
+		this.launch(companion, heading, gapLength, ascending, -1.0D);
+	}
+
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 10a): gap launch that knows the
+	 * landing's true Euclidean distance, so a diagonal air-island hop gets
+	 * the horizontal speed it actually needs.
+	 */
+	public void launch(CompanionEntity companion, Vec3 heading, int gapLength, boolean ascending,
+			double euclideanDistance) {
+		double speed = jumpSpeedFor(gapLength, euclideanDistance);
 		if (ascending) {
 			speed = Math.max(speed, MIN_ASCENDING_SPEED);
 		}
@@ -488,6 +570,18 @@ public final class CompanionLocomotion {
 	}
 
 	/** Slows the companion and steers it to the centre of a one-block path. */
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 10c): true when the companion sits
+	 * inside the landing block's interior — X and Z both in [0.25, 0.75]
+	 * of the block — i.e. squarely on the landing instead of on its edge.
+	 */
+	private static boolean insideLandingInterior(CompanionEntity companion) {
+		double fractionX = companion.getX() - Math.floor(companion.getX());
+		double fractionZ = companion.getZ() - Math.floor(companion.getZ());
+		return fractionX >= 0.25D && fractionX <= 0.75D
+				&& fractionZ >= 0.25D && fractionZ <= 0.75D;
+	}
+
 	private void balanceOnNarrowPath(CompanionEntity companion, Vec3 motion, CompanionDebugTracker tracker, int tick) {
 		if (!this.wasNarrow) {
 			this.wasNarrow = true;
@@ -498,6 +592,17 @@ public final class CompanionLocomotion {
 		double centerZ = floor.getZ() + 0.5;
 		double nudgeX = clamp(centerX - companion.getX(), -0.08, 0.08);
 		double nudgeZ = clamp(centerZ - companion.getZ(), -0.08, 0.08);
+		// Phase 6 polish (spec 1.21.4 item 10c): during a 90-degree
+		// L-turn (the classic lava pressure-plate corner) the centre-line
+		// nudge fights the turn and stalls the corner — damp it hard
+		// whenever it points AGAINST the direction actually travelled.
+		double motionLength = Math.hypot(motion.x, motion.z);
+		double nudgeLength = Math.hypot(nudgeX, nudgeZ);
+		if (motionLength > 1.0E-3 && nudgeLength > 1.0E-3
+				&& (motion.x * nudgeX + motion.z * nudgeZ) < 0.0D) {
+			nudgeX *= 0.25D;
+			nudgeZ *= 0.25D;
+		}
 		// Bridge mode: damp horizontal speed to 0.65x (a gentle hold, not a
 		// crawl) and hug the centre line. Hazard corridors bypass the
 		// damping (spec item 1): the centre-line nudge still applies, but
@@ -592,8 +697,14 @@ public final class CompanionLocomotion {
 		// never a slow walk-jump. Sprinting is re-asserted right at take-off
 		// so the 1.25x attribute modifier is live for the whole arc.
 		CompanionSpeeds.setSprinting(companion, true);
-		companion.setDeltaMovement(motion.x, power, motion.z);
+		// Phase 6 polish (spec 1.21.4 item 3): the launch is the vanilla
+		// sprint-jump shape — 0.42 Y + 0.36 forward — and the sprint
+		// ceiling is suspended for BHOP_GRACE_TICKS so the deliberate
+		// jump is never throttled back down to the walking band.
+		double forward = Math.max(BHOP_FORWARD_SPEED, Math.sqrt(motion.x * motion.x + motion.z * motion.z));
+		companion.setDeltaMovement(heading.x * forward, power, heading.z * forward);
 		companion.syncMotion();
+		companion.noteBhopLaunch();
 		return true;
 	}
 

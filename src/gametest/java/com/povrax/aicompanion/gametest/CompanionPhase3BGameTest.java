@@ -46,21 +46,21 @@ public final class CompanionPhase3BGameTest {
 	@GameTest(maxTicks = 120)
 	public void fastMobExpandsKiteRing(GameTestHelper helper) {
 		// Standard vanilla-pace mobs hold the 3.8 ring; fast / baby / leap
-		// mobs (speed >= 0.28 or isBaby) force the expanded 5.0 ring.
+		// mobs (speed >= 0.28 or isBaby) force the expanded 5.5 ring.
 		helper.assertTrue(CombatTactics.kiteRingDistance(0.23, false) == 3.8,
 				Component.literal("a zombie (0.23) must hold the standard 3.8 ring"));
 		helper.assertTrue(CombatTactics.kiteRingDistance(0.25, false) == 3.8,
 				Component.literal("skeleton/creepers (0.25) must hold the standard 3.8 ring"));
-		helper.assertTrue(CombatTactics.kiteRingDistance(0.345, true) == 5.0,
-				Component.literal("a baby zombie (0.345) must expand the ring to 5.0"));
-		helper.assertTrue(CombatTactics.kiteRingDistance(0.28, false) == 5.0,
-				Component.literal("an angry zombified piglin (0.28) must expand the ring to 5.0"));
-		helper.assertTrue(CombatTactics.kiteRingDistance(0.30, false) == 5.0,
-				Component.literal("a spider (0.30) must expand the ring to 5.0"));
-		helper.assertTrue(CombatTactics.kiteRingDistance(0.35, false) == 5.0,
-				Component.literal("a vindicator (0.35) must expand the ring to 5.0"));
+		helper.assertTrue(CombatTactics.kiteRingDistance(0.345, true) == 5.5,
+				Component.literal("a baby zombie (0.345) must expand the ring to 5.5"));
+		helper.assertTrue(CombatTactics.kiteRingDistance(0.28, false) == 5.5,
+				Component.literal("an angry zombified piglin (0.28) must expand the ring to 5.5"));
+		helper.assertTrue(CombatTactics.kiteRingDistance(0.30, false) == 5.5,
+				Component.literal("a spider (0.30) must expand the ring to 5.5"));
+		helper.assertTrue(CombatTactics.kiteRingDistance(0.35, false) == 5.5,
+				Component.literal("a vindicator (0.35) must expand the ring to 5.5"));
 
-		// Live: a baby-zombie target must drive the expanded 5.0 ring.
+		// Live: a baby-zombie target must drive the expanded 5.5 ring.
 		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
 		Zombie baby = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(6, 1, 4));
 		baby.setBaby(true);
@@ -68,8 +68,8 @@ public final class CompanionPhase3BGameTest {
 		companion.setTarget(baby);
 		helper.runAfterDelay(70, () -> {
 			String tail = companion.getDebugTracker().tailText(70);
-			helper.assertTrue(tail.contains("r=5.0"),
-					Component.literal("a baby-zombie target must kite on the expanded 5.0 ring, got:\n"
+			helper.assertTrue(tail.contains("r=5.5"),
+					Component.literal("a baby-zombie target must kite on the expanded 5.5 ring, got:\n"
 							+ tail));
 			helper.succeed();
 		});

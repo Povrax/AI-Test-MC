@@ -1,5 +1,6 @@
 package com.povrax.aicompanion.entity;
 
+import java.util.ArrayDeque;
 import java.util.Optional;
 
 import org.jspecify.annotations.Nullable;
@@ -76,15 +77,18 @@ import net.minecraft.world.entity.animal.Animal;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
+import net.minecraft.world.entity.projectile.arrow.ThrownTrident;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.SpawnEggItem;
 import net.minecraft.world.item.component.Consumable;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.ServerLevelAccessor;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -433,6 +437,16 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		return this.locomotion.canLaunch();
 	}
 
+	/** Phase 6 polish (spec 1.21.4 item 3): open the sprint-jump speed grace window. */
+	public void noteBhopLaunch() {
+		this.locomotion.noteBhopLaunch();
+	}
+
+	/** True while a deliberate sprint-jump must not be throttled. */
+	public boolean isBhopGraceActive() {
+		return this.locomotion.isBhopGraceActive();
+	}
+
 	/**
 	 * Launches a momentum gap-jump along {@code heading} with the launch
 	 * speed scaled to {@code gapLength} (boost + landing brake).
@@ -551,7 +565,17 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		// Phase 5 (spec 5A item 4) + Phase 6 (spec 6 item 1): only the
 		// AGGRESSIVE stance auto-targets monsters on sight — PASSIVE never
 		// fights and NEUTRAL only ever retaliates through the goals above.
-		this.targetSelector.addGoal(4, new NearestAttackableTargetGoal<>(this, Monster.class, true, true) {
+		this.targetSelector.addGoal(4, new NearestAttackableTargetGoal<>(this, Monster.class, false, true) {
+			{
+				// Phase 6 polish (spec 1.21.4 item 7b): mustSee is false AND
+				// the vanilla TargetingConditions line-of-sight filter is
+				// dropped, so a monster standing behind a trapdoor, slab,
+				// fence or 1-block step is actually detected instead of
+				// hiding from the scan. (getFollowDistance() re-applies the
+				// FOLLOW_RANGE band on every query, so the range is unchanged.)
+				this.targetConditions.ignoreLineOfSight();
+			}
+
 			@Override
 			public boolean canUse() {
 				return CompanionEntity.this.isAggressive() && super.canUse();
@@ -999,11 +1023,19 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 				if (this.isConsuming() && this.tickCount % 4 == 0) {
 					this.playConsumeTickEffects();
 				}
-				this.tickStanceAndMode();
-				this.pickupGroundItems();
-				this.tickAutoEquip();
-				this.tickElytraFollow();
-				this.locomotion.tick(this);
+				// Phase 6 polish (spec 1.21.4 item 1, CRITICAL): a dying
+				// companion must never run its own loot pipeline. During the
+				// 20-tick death animation the entity is still "alive" to the
+				// engine but isDeadOrDying() is already true — without this
+				// guard the pickup sweep sucks the dropped sword / shield /
+				// armor straight back out of the ItemEntity it just spawned.
+				if (this.isAlive() && !this.isDeadOrDying() && this.getHealth() > 0.0F) {
+					this.tickStanceAndMode();
+					this.pickupGroundItems();
+					this.tickAutoEquip();
+					this.tickElytraFollow();
+					this.locomotion.tick(this);
+				}
 				this.debugTracker.finalizeTick(this);
 			}
 		} catch (Exception error) {
@@ -1031,9 +1063,23 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 				this.setTarget(null);
 			}
 		}
-		if (this.isMovementLocked() && !this.isSeated()) {
-			this.getNavigation().stop();
-			this.setParkourRoute(null);
+		if (!this.isMovementLocked()) {
+			return;
+		}
+		// Phase 6 polish (spec 1.21.4 item 2): sitting AND the STAY stance
+		// both hard-stop movement — stop the pathfinder, drop any parkour
+		// route, and zero the horizontal deltaMovement so a leftover
+		// velocity (knockback, a jump that was in flight when the order
+		// landed, a pathfinder nudge) can never slide a "stationary"
+		// companion across the floor.
+		this.getNavigation().stop();
+		this.setParkourRoute(null);
+		if (this.isSeated() || this.isStanceStay()) {
+			Vec3 motion = this.getDeltaMovement();
+			if (motion.x != 0.0D || motion.z != 0.0D) {
+				this.setDeltaMovement(0.0D, motion.y, 0.0D);
+				this.syncMotion();
+			}
 		}
 	}
 
@@ -1046,6 +1092,18 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	 */
 	/** Ticks left until the next firework boost while gliding (spec 6 item 7c). */
 	private int elytraRocketCooldown = 0;
+	/** Phase 6 polish (spec 1.21.4 item 10b): owner airborne breadcrumb trail. */
+	private final ArrayDeque<Vec3> elytraTrail = new ArrayDeque<>();
+	/** Tick counter that spaces the breadcrumb samples every 5 ticks. */
+	private int elytraTrailTick = 0;
+	/** Breadcrumb recording interval while the owner glides. */
+	private static final int ELYTRA_TRAIL_INTERVAL_TICKS = 5;
+	/** Kept breadcrumbs — 48 samples x 5 ticks covers a long glide. */
+	private static final int ELYTRA_TRAIL_MAX_POINTS = 48;
+	/** Breadcrumb steering awareness (spec item 10b): 96 blocks. */
+	private static final double ELYTRA_TRAIL_RANGE = 96.0D;
+	/** Forward lookahead that triggers the pre-touchdown flare. */
+	private static final double ELYTRA_LOOKAHEAD_BLOCKS = 6.0D;
 
 	/**
 	 * Phase 6 (spec 6 item 7c): air travel with the owner. While the owner
@@ -1058,6 +1116,7 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		LivingEntity owner = this.getOwner();
 		boolean ownerGliding = owner != null && owner.isFallFlying();
 		if (!ownerGliding) {
+			this.elytraTrail.clear();
 			if (this.isFallFlying()) {
 				this.stopFallFlying();
 				this.elytraRocketCooldown = 0;
@@ -1080,15 +1139,106 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 			if (this.onGround()) {
 				return;
 			}
+			this.elytraTrail.clear();
 			this.setSharedFlag(7, true); // Entity.FLAG_FALL_FLYING
 			this.elytraRocketCooldown = 20;
 			this.debugTracker.record(this.tickCount, "elytra",
 					"elytra deployed — following the owner in the air");
 			return;
 		}
+		// Phase 6 polish (spec 1.21.4 item 10b): safe elytra trail — drop an
+		// owner breadcrumb every 5 ticks, steer toward the trail inside a
+		// 96-block awareness window, and flare before touchdown whenever a
+		// 6-block forward raycast finds terrain so the glide never converts
+		// its kinetic energy into a wall crash.
+		this.recordElytraBreadcrumb(owner);
+		this.steerElytraTrail(owner);
+		this.flareBeforeTouchdown();
 		if (this.elytraRocketCooldown > 0) {
 			this.elytraRocketCooldown--;
 			return;
+		}
+		this.boostWithFirework("firework boost");
+	}
+
+	/** Records the owner's airborne position every 5 ticks (spec item 10b). */
+	private void recordElytraBreadcrumb(LivingEntity owner) {
+		if (this.elytraTrailTick++ % ELYTRA_TRAIL_INTERVAL_TICKS != 0) {
+			return;
+		}
+		this.elytraTrail.addLast(owner.position());
+		while (this.elytraTrail.size() > ELYTRA_TRAIL_MAX_POINTS) {
+			this.elytraTrail.removeFirst();
+		}
+	}
+
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 10b): steer the glide toward the
+	 * nearest breadcrumb of the owner's path (96-block awareness). Elytra
+	 * physics reads {@code getLookAngle()} / {@code getXRot()} every tick,
+	 * so turning the body IS the steering.
+	 */
+	private void steerElytraTrail(LivingEntity owner) {
+		Vec3 waypoint = null;
+		double best = ELYTRA_TRAIL_RANGE * ELYTRA_TRAIL_RANGE;
+		for (Vec3 point : this.elytraTrail) {
+			double dx = point.x - this.getX();
+			double dy = point.y - this.getY();
+			double dz = point.z - this.getZ();
+			double distSqr = dx * dx + dy * dy + dz * dz;
+			if (distSqr <= best) {
+				best = distSqr;
+				waypoint = point;
+			}
+		}
+		if (waypoint == null) {
+			waypoint = owner.position();
+		}
+		double dx = waypoint.x - this.getX();
+		double dy = waypoint.y - this.getY();
+		double dz = waypoint.z - this.getZ();
+		double horizontal = Math.hypot(dx, dz);
+		float targetYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+		float targetPitch = horizontal < 1.0E-3 ? 0.0F
+				: (float) -Math.toDegrees(Math.atan2(dy, horizontal));
+		targetPitch = Math.max(-35.0F, Math.min(20.0F, targetPitch));
+		float yaw = lerpAngle(0.25F, this.getYRot(), targetYaw);
+		float pitch = this.getXRot() + (targetPitch - this.getXRot()) * 0.25F;
+		this.setRot(yaw, Math.max(-40.0F, Math.min(30.0F, pitch)));
+	}
+
+	/** Shortest-path angle interpolation in degrees. */
+	private static float lerpAngle(float delta, float current, float target) {
+		float diff = ((target - current) % 360.0F + 540.0F) % 360.0F - 180.0F;
+		return current + diff * delta;
+	}
+
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 10b): a 6-block forward raycast
+	 * that finds terrain means touchdown is imminent — pitch up, keep the
+	 * waypoint steer, and flare with a firework so the landing sheds speed
+	 * instead of paying it as wall damage.
+	 */
+	private void flareBeforeTouchdown() {
+		Vec3 from = this.getEyePosition();
+		Vec3 look = this.getLookAngle();
+		if (look.lengthSqr() < 1.0E-4) {
+			return;
+		}
+		Vec3 to = from.add(look.scale(ELYTRA_LOOKAHEAD_BLOCKS));
+		ClipContext context = new ClipContext(from, to,
+				ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, this);
+		if (this.level().clip(context).getType() == HitResult.Type.MISS) {
+			return;
+		}
+		this.setRot(this.getYRot(), Math.max(-45.0F, Math.min(0.0F, this.getXRot() - 15.0F)));
+		this.boostWithFirework("flare before touchdown");
+	}
+
+	/** Burns one backpack Firework Rocket to keep the glide going. */
+	private boolean boostWithFirework(String reason) {
+		if (this.elytraRocketCooldown > 0) {
+			return false;
 		}
 		SimpleContainer inventory = this.getInventory();
 		int rocketSlot = -1;
@@ -1100,7 +1250,7 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		}
 		if (rocketSlot < 0) {
 			this.elytraRocketCooldown = 20;
-			return;
+			return false;
 		}
 		ItemStack rocketStack = inventory.getItem(rocketSlot);
 		FireworkRocketEntity rocket = new FireworkRocketEntity(
@@ -1111,7 +1261,8 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		// Two seconds between boosts keeps the pace with a sprinting owner
 		// instead of rocket-boosting every tick.
 		this.elytraRocketCooldown = 40;
-		this.debugTracker.record(this.tickCount, "elytra", "firework boost");
+		this.debugTracker.record(this.tickCount, "elytra", reason);
+		return true;
 	}
 
 	private void tickAutoEquip() {
@@ -1163,6 +1314,41 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 			}
 			this.debugTracker.record(this.tickCount, "pickup",
 					"picked up " + added + "x " + label);
+		}
+		this.pickupThrownTridents();
+	}
+
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 9): sweep up the tridents this
+	 * companion threw. A landed unenchanted trident (pickup = ALLOWED)
+	 * waits until the fight is over before it is claimed; a Loyalty
+	 * trident on its way home is grabbed before vanilla discards it for a
+	 * non-Player owner.
+	 */
+	private void pickupThrownTridents() {
+		// Wide enough to catch a returning Loyalty trident before
+		// ThrownTrident#tick discards it at the owner's hitbox.
+		AABB box = this.getBoundingBox().inflate(Math.max(PICKUP_RADIUS, 3.0D));
+		for (ThrownTrident trident : this.level().getEntitiesOfClass(ThrownTrident.class, box,
+				candidate -> candidate.isAlive() && candidate.getOwner() == this)) {
+			boolean returning = candidate.isNoPhysics();
+			boolean landed = candidate.isInGround();
+			if (!returning && !(landed && !this.isCombatEngaged())) {
+				continue;
+			}
+			ItemStack stack = trident.getPickupItem();
+			if (stack.isEmpty()) {
+				continue;
+			}
+			ItemStack leftover = this.inventory.addItem(stack);
+			int added = stack.getCount() - leftover.getCount();
+			if (added <= 0) {
+				continue;
+			}
+			stack.shrink(added);
+			this.playSound(SoundEvents.ITEM_PICKUP, 0.2F, 1.0F);
+			trident.discard();
+			this.debugTracker.record(this.tickCount, "pickup", "retrieved thrown trident");
 		}
 	}
 

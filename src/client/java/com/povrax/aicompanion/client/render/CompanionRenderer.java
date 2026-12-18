@@ -2,13 +2,16 @@ package com.povrax.aicompanion.client.render;
 
 import com.povrax.aicompanion.AICompanion;
 import com.povrax.aicompanion.entity.CompanionEntity;
+import com.povrax.aicompanion.entity.CompanionPullPose;
 
+import net.minecraft.client.model.HumanoidModel;
 import net.minecraft.client.model.geom.ModelLayers;
 import net.minecraft.client.renderer.entity.ArmorModelSet;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.client.renderer.entity.HumanoidMobRenderer;
 import net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.entity.HumanoidArm;
 
 /**
  * Renders the companion using its humanoid model and the single unified
@@ -62,6 +65,35 @@ public class CompanionRenderer extends HumanoidMobRenderer<CompanionEntity, Comp
 		// Phase 5 (spec 5A item 6): arrow count + a stable placement seed.
 		state.stuckArrows = entity.getArrowCount();
 		state.entityId = entity.getId();
+		this.extractArmPoses(entity, state);
+	}
+
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 8): third-person pull poses.
+	 * {@code BOW_AND_ARROW} while the bow draws, {@code CROSSBOW_CHARGE}
+	 * while the crossbow charges and {@code CROSSBOW_HOLD} once it is
+	 * loaded (or simply carried loaded) — without these the arms stay in
+	 * the empty pose through the whole draw and the pull reads as a bug.
+	 */
+	private void extractArmPoses(CompanionEntity entity, CompanionRenderState state) {
+		CompanionPullPose pose = CompanionPullPose.of(entity.isUsingItem(),
+				entity.getUseItem(), entity.getMainHandItem());
+		switch (pose) {
+			case BOW -> setMainArmPose(state, HumanoidModel.ArmPose.BOW_AND_ARROW);
+			case CROSSBOW_CHARGE -> setMainArmPose(state, HumanoidModel.ArmPose.CROSSBOW_CHARGE);
+			case CROSSBOW_HOLD -> setMainArmPose(state, HumanoidModel.ArmPose.CROSSBOW_HOLD);
+			default -> {
+			}
+		}
+	}
+
+	/** Mirrors the pull pose onto whichever arm actually holds the weapon. */
+	private static void setMainArmPose(CompanionRenderState state, HumanoidModel.ArmPose pose) {
+		if (state.mainArm == HumanoidArm.LEFT) {
+			state.leftArmPose = pose;
+		} else {
+			state.rightArmPose = pose;
+		}
 	}
 
 	@Override

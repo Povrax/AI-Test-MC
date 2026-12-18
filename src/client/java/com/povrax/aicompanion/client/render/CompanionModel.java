@@ -48,6 +48,14 @@ public class CompanionModel extends HumanoidModel<CompanionRenderState> {
 		return LayerDefinition.create(mesh, 64, 64);
 	}
 
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 2): how far the seated pose drops
+	 * every model part. The old 10.0F lift left the companion visibly
+	 * hovering above the chair — 11.8F plants head, body, arms and legs
+	 * flush with the seat.
+	 */
+	private static final float SEATED_DROP = 11.8F;
+
 	@Override
 	public void setupAnim(CompanionRenderState state) {
 		super.setupAnim(state);
@@ -72,12 +80,12 @@ public class CompanionModel extends HumanoidModel<CompanionRenderState> {
 			this.rightArm.xRot -= 0.62831855F;
 			this.leftArm.xRot -= 0.62831855F;
 			this.body.yRot = 0.0F;
-			this.head.y += 10.0F;
-			this.body.y += 10.0F;
-			this.rightArm.y += 10.0F;
-			this.leftArm.y += 10.0F;
-			this.rightLeg.y += 10.0F;
-			this.leftLeg.y += 10.0F;
+			this.head.y += SEATED_DROP;
+			this.body.y += SEATED_DROP;
+			this.rightArm.y += SEATED_DROP;
+			this.leftArm.y += SEATED_DROP;
+			this.rightLeg.y += SEATED_DROP;
+			this.leftLeg.y += SEATED_DROP;
 			// Other emotes may still play while seated — only SIT_DOWN would
 			// duplicate the position offset applied above.
 			CompanionEmote emote = CompanionEmote.byOrdinal(state.emoteOrdinal);

@@ -105,12 +105,36 @@ public class CompanionCombatGoal extends Goal {
 	public static final double FIREBALL_DODGE_RANGE = 6.0;
 	/** Mace aerial slam: launch cooldown and minimum fall for a smash. */
 	public static final int MACE_SLAM_COOLDOWN = 60;
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 9a): the reach window in which a
+	 * DESCENDING mace blow still earns the vanilla smash bonus — closer
+	 * than 3.8 blocks and straight down onto a target below.
+	 */
+	public static final double MACE_DROP_SMASH_RANGE = 3.8;
 	/** Trident ranged finisher: throw range and reload delay. */
 	public static final double TRIDENT_THROW_MIN = 6.0;
 	public static final double TRIDENT_THROW_MAX = 20.0;
 	public static final int TRIDENT_THROW_COOLDOWN = 80;
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 9): no hostile may sit closer than
+	 * this while the main hand is busy on a trident throw.
+	 */
+	public static final double TRIDENT_SAFETY_RANGE = 5.0;
 	/** Creeper emergency shield range (spec 5A item 2): widened to 6.5 blocks. */
 	private static final double BLAST_SHIELD_RANGE = 6.5;
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 4): the strict Creeper defence
+	 * radius. Inside it a fuse above {@value #CREEPER_FUSE_HOT_SWELL} (or
+	 * an already-ignited creeper) forbids every melee answer — no swing,
+	 * no Mace slam, no shield drop — until the fuse is out.
+	 */
+	public static final double CREEPER_DEFENCE_RANGE = 5.5;
+	/** Fuse progress at which the strict defence latches (spec item 4). */
+	private static final float CREEPER_FUSE_HOT_SWELL = 0.15F;
+	/** Arrows landing inside this many ticks always win the shield (spec item 4). */
+	private static final double URGENT_ARROW_IMPACT_TICKS = 10.0D;
+	/** Latched while a creeper fuse inside the defence range is still live. */
+	private boolean creeperDefenceHold = false;
 	/** Raise the shield when the fuse is this hot (spec 5A item 2): > 0.65. */
 	private static final float BLAST_SHIELD_SWELL = 0.65F;
 	/** Shield stays raised this long after an arrow passes/strikes (spec 5A item 2). */
@@ -170,8 +194,12 @@ public class CompanionCombatGoal extends Goal {
 	private boolean fleeFromCreeper = false;
 	/** Ticks until the next deep-target disengage is allowed (spec item 4). */
 	private int deepIgnoreUntil = 0;
-	/** One healing attempt per fight (spec 3B item 6). */
-	private boolean healingAttempted = false;
+	/** Rolling window that re-arms the sub-50% cover retreat (spec 1.21.4 item 5). */
+	private int healCooldownTicks = 0;
+	/** Rolling window for the proactive sub-65% self-care use (spec item 5). */
+	private int selfCareCooldownTicks = 0;
+	/** Phase 6 polish (spec 1.21.4 item 5): self-care repeats every 60 ticks. */
+	private static final int SELF_CARE_COOLDOWN_TICKS = 60;
 	/** True while the sub-50% healing retreat runs (spec 3B item 6). */
 	private boolean healingRetreat = false;
 	/** Ticks left in the post-block shield counter window (spec 4A item 5). */
@@ -190,20 +218,18 @@ public class CompanionCombatGoal extends Goal {
 	private int arrowHoldUntil = -1000;
 	/** Bow draw start tick, -1 when not drawing (spec 5B item 7). */
 	private int bowDrawStartTick = -1;
-	/** Once-per-engagement aggressive bhop charge roll (spec 5B item 8). */
-	private boolean bhopCharge = false;
-	/** One proactive golden-apple attempt per fight (spec 5B item 9). */
-	private boolean gappleAttempted = false;
+	/** Rolling window for the proactive golden-apple eat (spec 1.21.4 item 5). */
+	private int gappleCooldownTicks = 0;
 	/** Ticks spent sliding for a clear line of fire (spec 6 item 3). */
 	private int lineOfFireBlockedTicks = 0;
 	/** Which side of the target the reposition slide hugs (spec 6 item 3). */
 	private int lineOfFireSide = 1;
 	/** Ticks until the next offensive potion throw is allowed (spec 6 item 4). */
 	private int potionThrowCooldown = 0;
-	/** True once the engagement's pre-fight buff potion has been drunk (spec 6 item 4). */
-	private boolean buffAttempted = false;
-	/** True once the fire-resistance drink has succeeded for this fight (spec 6 item 4). */
-	private boolean fireResistanceAttempted = false;
+	/** Rolling window that re-arms the buff drink (spec 1.21.4 item 5). */
+	private int buffCooldownTicks = 0;
+	/** Rolling window that re-arms the fire-resistance drink (spec item 5). */
+	private int fireResistanceCooldownTicks = 0;
 	/** Throttle for the potion inventory scan (spec 6 item 4). */
 	private int potionScanCooldown = 0;
 	/** Re-evaluates the archer cover line every 10 ticks (spec 6 item 5). */
@@ -263,7 +289,6 @@ public class CompanionCombatGoal extends Goal {
 		this.fleeTicks = 0;
 		this.fleeRepathCooldown = 0;
 		this.fleeFromCreeper = false;
-		this.healingAttempted = false;
 		this.healingRetreat = false;
 		this.shieldCooldownTicks = 0;
 		this.enemyStrikeTimer = 0;
@@ -272,19 +297,19 @@ public class CompanionCombatGoal extends Goal {
 		this.lastArrowImpact = Double.MAX_VALUE;
 		this.arrowHoldUntil = -1000;
 		this.bowDrawStartTick = -1;
-		this.gappleAttempted = false;
+		// healCooldownTicks / selfCareCooldownTicks / gappleCooldownTicks /
+		// buffCooldownTicks / fireResistanceCooldownTicks deliberately NOT
+		// reset: spec 1.21.4 item 5 makes them a rolling 60-tick window,
+		// and re-arming them on every re-acquire would recreate the
+		// once-per-fight latch the spec removes.
 		this.lineOfFireBlockedTicks = 0;
 		this.lineOfFireSide = 1;
 		this.potionThrowCooldown = 0;
-		this.buffAttempted = false;
-		this.fireResistanceAttempted = false;
 		this.potionScanCooldown = 0;
 		this.coverScanCooldown = 0;
 		this.coverAttempts = 0;
 		this.maceSlamCooldown = 0;
 		this.tridentThrowCooldown = 0;
-		// Once-per-engagement aggressive sprint + jump charge (spec 5B item 8).
-		this.bhopCharge = CombatTactics.rollBhopCharge(this.companion.getRandom());
 		// lastLavaDropTick deliberately NOT reset: combat restarts every
 		// time the target is re-acquired, and a reset would defeat the
 		// 20-tick record throttle.
@@ -303,7 +328,6 @@ public class CompanionCombatGoal extends Goal {
 			this.companion.stopUsingItem();
 		}
 		this.bowDrawStartTick = -1;
-		this.bhopCharge = false;
 		this.getTracker().record(this.companion.tickCount, "combat", "disengaged");
 	}
 
@@ -331,11 +355,14 @@ public class CompanionCombatGoal extends Goal {
 		CompanionDebugTracker tracker = this.getTracker();
 		int tick = this.companion.tickCount;
 
-		// Phase 5 (spec 5B item 9): a running consumption owns this tick —
-		// hold position and keep looking at the threat until it finishes.
-		if (this.companion.isConsuming()) {
+		// Phase 6 polish (spec 1.21.4 item 5): a running consumption no
+		// LONGER freezes the companion. It keeps looking at the threat and
+		// falls through to the movement modes below — KITE / STRAFE / FLEE
+		// sprint-jump kite through the whole 32-tick consume; only the melee
+		// swing, the bow draw and the potion lob wait for it.
+		boolean consuming = this.companion.isConsuming();
+		if (consuming) {
 			this.companion.getLookControl().setLookAt(target, 30.0F, 30.0F);
-			return;
 		}
 
 		// --- Projectile evasion runs in every mode. ---
@@ -417,12 +444,31 @@ public class CompanionCombatGoal extends Goal {
 		double distance = this.companion.distanceTo(target);
 		double healthRatio = this.companion.getHealth() / this.companion.getMaxHealth();
 
+		// Phase 6 polish (spec 1.21.4 item 5): self-care rolls on a
+		// 60-tick cooldown instead of the old one-per-fight latches.
+		if (this.healCooldownTicks > 0) {
+			this.healCooldownTicks--;
+		}
+		if (this.selfCareCooldownTicks > 0) {
+			this.selfCareCooldownTicks--;
+		}
+		if (this.gappleCooldownTicks > 0) {
+			this.gappleCooldownTicks--;
+		}
+		if (this.buffCooldownTicks > 0) {
+			this.buffCooldownTicks--;
+		}
+		if (this.fireResistanceCooldownTicks > 0) {
+			this.fireResistanceCooldownTicks--;
+		}
+
 		// --- PvP healing retreat (spec 3B item 6): below 50% health,
 		// sprint to cover 6.5 blocks away and heal from the inventory
 		// (splash potion at the feet / golden apple / potion / food)
-		// before re-engaging. ---
-		if (healthRatio < CombatTactics.HEAL_HEALTH_RATIO && !this.healingAttempted) {
-			this.healingAttempted = true;
+		// before re-engaging. Re-armed every 60 ticks (spec item 5). ---
+		if (healthRatio < CombatTactics.HEAL_HEALTH_RATIO && this.healCooldownTicks <= 0) {
+			this.healCooldownTicks = SELF_CARE_COOLDOWN_TICKS;
+			this.selfCareCooldownTicks = SELF_CARE_COOLDOWN_TICKS;
 			this.healingRetreat = true;
 			if (this.fleeTicks <= 0) {
 				this.fleeTicks = HEAL_RETREAT_TICKS;
@@ -430,6 +476,13 @@ public class CompanionCombatGoal extends Goal {
 			}
 			tracker.record(tick, "heal", "health " + (int) Math.round(healthRatio * 100.0)
 					+ "% — healing retreat (6.5 blocks)");
+			this.tryHeal(tracker, tick);
+		} else if (healthRatio < CombatTactics.HEAL_ACTION_RATIO
+				&& this.selfCareCooldownTicks <= 0 && !this.companion.isConsuming()) {
+			// Phase 6 polish (spec item 5): below 65% the companion ACTIVELY
+			// splashes Healing/Regen at its feet (pitch 90), drinks it, or
+			// eats a golden / enchanted golden apple — repeatedly.
+			this.selfCareCooldownTicks = SELF_CARE_COOLDOWN_TICKS;
 			this.tryHeal(tracker, tick);
 		}
 		if (this.healingRetreat && (healthRatio >= CombatTactics.HEAL_HEALTH_RATIO
@@ -442,30 +495,32 @@ public class CompanionCombatGoal extends Goal {
 
 		// Proactive golden apple (spec 5B item 9): below 75% health the
 		// companion starts a genuine 32-tick consumption before the fight
-		// gets worse (the sub-50% heal path above consumes one too).
-		if (!this.gappleAttempted && !this.healingAttempted && !this.companion.isConsuming()
+		// gets worse — rolling every 60 ticks now (spec 1.21.4 item 5).
+		if (this.gappleCooldownTicks <= 0 && !this.companion.isConsuming()
 				&& healthRatio < 0.75D && this.tryConsumeGoldenApple(tick)) {
-			this.gappleAttempted = true;
+			this.gappleCooldownTicks = SELF_CARE_COOLDOWN_TICKS;
 		}
 
-		// Phase 6 (spec 6 item 4): strategic self-buffs. One drink per
-		// engagement in priority order (Strength > Speed > Jump Boost >
-		// Resistance > Turtle Master > Fire Resistance), scanned every
-		// 10 ticks so the 33-slot walk never runs hot.
-		if ((!this.buffAttempted || !this.fireResistanceAttempted)
+		// Phase 6 (spec 6 item 4 + polish item 5): strategic self-buffs in
+		// priority order (Strength > Speed > Jump Boost > Resistance >
+		// Turtle Master > Fire Resistance), scanned every 10 ticks so the
+		// 33-slot walk never runs hot, and refreshed on a rolling 60-tick
+		// window once the effect is missing again.
+		if ((this.buffCooldownTicks <= 0 || this.fireResistanceCooldownTicks <= 0)
 				&& !this.companion.isConsuming() && this.potionScanCooldown-- <= 0) {
 			this.potionScanCooldown = 10;
-			if (!this.buffAttempted) {
-				this.buffAttempted = this.tryDrinkPotion(BUFF_POTION_PRIORITY,
-						tracker, tick, "pre-fight buff");
+			if (this.buffCooldownTicks <= 0
+					&& this.tryDrinkPotion(BUFF_POTION_PRIORITY, tracker, tick, "self-buff")) {
+				this.buffCooldownTicks = SELF_CARE_COOLDOWN_TICKS;
 			}
 			// Fire resistance while burning or standing in the lava buffer.
-			if (!this.fireResistanceAttempted
+			if (this.fireResistanceCooldownTicks <= 0
 					&& (this.companion.isOnFire()
 						|| HazardScanner.isWithinHazardBuffer(this.companion.level(),
-							this.companion.blockPosition(), 1.5D))) {
-				this.fireResistanceAttempted = this.tryDrinkPotion(
-						new String[] {"fire_resistance"}, tracker, tick, "lava cover");
+							this.companion.blockPosition(), 1.5D))
+					&& this.tryDrinkPotion(
+						new String[] {"fire_resistance"}, tracker, tick, "lava cover")) {
+				this.fireResistanceCooldownTicks = SELF_CARE_COOLDOWN_TICKS;
 			}
 		}
 
@@ -555,8 +610,40 @@ public class CompanionCombatGoal extends Goal {
 		// and no hostile inside the 6.0-block melee breach → hold the
 		// 10-16 block perimeter, draw for 20 ticks and fire a real arrow
 		// with moving-target lead. ---
-		if (this.fleeTicks <= 0 && !this.healingRetreat
+		if (this.fleeTicks <= 0 && !this.healingRetreat && !consuming
 				&& this.tickRanged(target, distance, healthRatio, tracker, tick)) {
+			if (this.attackCooldown > 0) {
+				this.attackCooldown--;
+			}
+			this.companion.getLookControl().setLookAt(target, 30.0F, 30.0F);
+			return;
+		}
+
+		// Phase 6 polish (spec 1.21.4 item 5): through the whole 32-tick
+		// consume the companion keeps sprint-jump kiting — FLEE, KITE and
+		// STRAFE all stay alive; only the melee swing waits (re-checked
+		// here because tryHeal() may have started a consume this tick).
+		if (this.companion.isConsuming()) {
+			CombatTactics.Mode kiting = this.fleeTicks > 0
+					? CombatTactics.Mode.FLEE
+					: (distance < this.kiteRingDistance()
+							? CombatTactics.Mode.KITE
+							: CombatTactics.Mode.STRAFE);
+			tracker.setPhase("combat/" + kiting.name().toLowerCase(Locale.ROOT),
+					target.getX(), target.getY(), target.getZ());
+			switch (kiting) {
+				case FLEE -> this.tickFlee(target, creeperThreat, tracker, tick);
+				case KITE -> {
+					tracker.setSpeedMode("sprint");
+					CompanionSpeeds.setSprinting(this.companion, true);
+					this.tickRing(target, distance, tracker, tick, true);
+				}
+				default -> {
+					tracker.setSpeedMode("walk");
+					CompanionSpeeds.setSprinting(this.companion, false);
+					this.tickRing(target, distance, tracker, tick, false);
+				}
+			}
 			if (this.attackCooldown > 0) {
 				this.attackCooldown--;
 			}
@@ -603,10 +690,10 @@ public class CompanionCombatGoal extends Goal {
 			case FLEE -> this.tickFlee(target, creeperThreat, tracker, tick);
 			case ATTACK -> this.tickAttack(target, tracker, tick);
 			case APPROACH -> {
-				// Speed bands + bhop chain (spec 5B item 8): < 3.5 walk,
-				// 3.5-7 sprint, > 7 (or the 35% charge roll) chain safe
-				// sprint + jump hops.
-				boolean bhopZone = distance > CombatTactics.BHOP_DISTANCE || this.bhopCharge;
+				// Phase 6 polish (spec 1.21.4 item 3): < 3.5 walk, and
+				// everything beyond 4.5 chains CONTINUOUS safe sprint + jump
+				// hops — the old one-off 35% "charge hop" roll is gone.
+				boolean bhopZone = distance > CombatTactics.BHOP_DISTANCE;
 				if (distance < CombatTactics.WALK_BAND) {
 					tracker.setSpeedMode("walk");
 					CompanionSpeeds.setSprinting(this.companion, false);
@@ -616,9 +703,8 @@ public class CompanionCombatGoal extends Goal {
 					CompanionSpeeds.setSprinting(this.companion, true);
 					this.moveToTarget(target, APPROACH_SPEED);
 					if (bhopZone && CompanionLocomotion.tryBhop(this.companion, 0.42D)) {
-						this.bhopCharge = false;
 						tracker.record(tick, "bhop",
-								"charge hop (" + (Math.round(distance * 10.0) / 10.0) + " blocks)");
+								"approach chain hop (" + (Math.round(distance * 10.0) / 10.0) + " blocks)");
 					}
 				}
 			}
@@ -645,6 +731,15 @@ public class CompanionCombatGoal extends Goal {
 	}
 
 	private void tickAttack(LivingEntity target, CompanionDebugTracker tracker, int tick) {
+		// Phase 6 polish (spec 1.21.4 item 4): an armed Creeper inside
+		// 5.5 blocks strictly forbids melee — no swing, no crit hop, no
+		// shield drop. updateShield() already holds the shield up and
+		// faces the fuse; the mode machine normally answers with FLEE.
+		if (this.creeperFuseLive(CREEPER_DEFENCE_RANGE, CREEPER_FUSE_HOT_SWELL)) {
+			recordModeThrottled(tracker, tick, "armed creeper within "
+					+ CREEPER_DEFENCE_RANGE + " — melee forbidden");
+			return;
+		}
 		tracker.setSpeedMode("walk");
 		// Reset the sprint right before the strike (spec 3B item 4).
 		CompanionSpeeds.setSprinting(this.companion, false);
@@ -661,8 +756,23 @@ public class CompanionCombatGoal extends Goal {
 				.distanceTo(target.getBoundingBox().getCenter());
 		double attackRange = CombatTactics.attackRangeFor(this.companion.getItemInHand(InteractionHand.MAIN_HAND));
 		boolean spearReach = attackRange > CombatTactics.ATTACK_RANGE;
+		// Phase 6 polish (spec 1.21.4 item 9a): with a MaceItem in hand a
+		// fall is only "smash material" while airborne past the vanilla
+		// 1.5-block threshold and diving at a target BELOW — that blow is
+		// capped at 3.8 blocks so the smash bonus lands on a real strike
+		// instead of a lunging reach.
+		boolean maceInHand = this.companion.getMainHandItem().getItem() instanceof MaceItem;
+		boolean maceDropStrike = maceInHand
+				&& !this.companion.onGround()
+				&& this.companion.fallDistance > 1.5F
+				&& target.getY() < this.companion.getY();
+		// The smash window is always capped at 3.8 blocks (a mace's own
+		// melee band is 2.9, so the cap only ever tightens a lunge).
+		double strikeRange = maceInHand
+				? Math.min(attackRange, MACE_DROP_SMASH_RANGE)
+				: attackRange;
 		double healthRatio = this.companion.getHealth() / this.companion.getMaxHealth();
-		if (reach <= attackRange && this.companion.getSensing().hasLineOfSight(target)) {
+		if (reach <= strikeRange && this.companion.getSensing().hasLineOfSight(target)) {
 			// Phase 6 (spec 6 item 6): mace aerial slam. Launch high enough
 			// that the descent crosses the vanilla 1.5-block smash threshold,
 			// and hold the blow until it does — then Mob.doHurtTarget applies
@@ -691,8 +801,10 @@ public class CompanionCombatGoal extends Goal {
 				this.moveToTarget(target, APPROACH_SPEED);
 				return;
 			}
-			// Lower the shield immediately to counter-attack (spec 3B item 6).
-			if (this.companion.isUsingItem()) {
+			// Lower the shield immediately to counter-attack (spec 3B item 6)
+			// — but never while a Creeper fuse is live (spec 1.21.4 item 4).
+			if (this.companion.isUsingItem()
+					&& !this.creeperFuseLive(CREEPER_DEFENCE_RANGE, CREEPER_FUSE_HOT_SWELL)) {
 				this.companion.stopUsingItem();
 			}
 			this.companion.swingForAttack(InteractionHand.MAIN_HAND);
@@ -703,10 +815,21 @@ public class CompanionCombatGoal extends Goal {
 				&& this.companion.fallDistance > 0.0F && !this.companion.onGround();
 			if (crit) {
 				this.doCritStrike(target, tracker, tick);
+				// Phase 6 polish (spec 1.21.4 item 7a): hit-and-retreat.
+				// The crit hop lands the companion on top of the target, so
+				// the very next melee swing would trade blows — throw an
+				// immediate backward/lateral spacing impulse instead.
+				this.critSpacingImpulse(target, tracker, tick);
 			} else {
 				this.companion.doHurtTarget(getServerLevel(this.companion), target);
 				tracker.record(tick, "attack",
 						"struck " + target.getName().getString() + " — pulling back");
+			}
+			if (maceInHand) {
+				// Phase 6 polish (spec 1.21.4 item 9a): spend the fall the
+				// moment the blow lands — the smash bonus is a one-blow thing
+				// and the next swing starts from a clean slate.
+				this.companion.resetFallDistance();
 			}
 			this.attackCooldown = ATTACK_COOLDOWN_TICKS;
 			// Hunger (spec item 9): landing a blow burns exhaustion.
@@ -740,6 +863,11 @@ public class CompanionCombatGoal extends Goal {
 			return false;
 		}
 		if (!(this.companion.getMainHandItem().getItem() instanceof MaceItem)) {
+			return false;
+		}
+		// Phase 6 polish (spec 1.21.4 item 4): a slam is a committal
+		// overhead swing — never while an armed Creeper holds the ground.
+		if (this.creeperFuseLive(CREEPER_DEFENCE_RANGE, CREEPER_FUSE_HOT_SWELL)) {
 			return false;
 		}
 		if (!this.companion.onGround() || MaceItem.canSmashAttack(this.companion)) {
@@ -784,15 +912,21 @@ public class CompanionCombatGoal extends Goal {
 				|| distance > TRIDENT_THROW_MAX) {
 			return false;
 		}
+		// Phase 6 polish (spec 1.21.4 items 4 + 9): never telegraph a
+		// throw into a live fuse, and never throw while a second hostile
+		// sits inside melee reach (the throw locks the main hand).
+		if (this.creeperFuseLive(CREEPER_DEFENCE_RANGE, CREEPER_FUSE_HOT_SWELL)
+				|| this.nearestHostileWithin(TRIDENT_SAFETY_RANGE) != null) {
+			return false;
+		}
 		ItemStack held = this.companion.getMainHandItem();
 		if (!held.is(Items.TRIDENT)) {
 			return false;
 		}
-		// Loyalty gates the throw exactly as the spec requires — a trident
-		// without it stays a melee-only weapon.
-		if (GearScoring.enchantLevel(held, "loyalty") <= 0) {
-			return false;
-		}
+		// Phase 6 polish (spec 1.21.4 item 9): ANY trident may be thrown —
+		// Loyalty brings it back, an unenchanted one is consumed and is
+		// later swept up by pickupGroundItems().
+		int loyalty = GearScoring.enchantLevel(held, "loyalty");
 		if (!this.companion.getSensing().hasLineOfSight(target)) {
 			return false;
 		}
@@ -810,14 +944,19 @@ public class CompanionCombatGoal extends Goal {
 				eye.x, eye.y, eye.z, held.copyWithCount(1));
 		trident.setPos(eye.x, eye.y, eye.z);
 		trident.shoot(direction.x, direction.y, direction.z, 2.5F, 0.0F);
-		trident.pickup = AbstractArrow.Pickup.DISALLOWED;
+		// Loyalty returns it to the hand; without Loyalty the throw is a
+		// real consumption — pickup stays ALLOWED so the landed trident can
+		// be swept back into the inventory (spec 1.21.4 item 9).
+		trident.pickup = loyalty > 0
+				? AbstractArrow.Pickup.DISALLOWED
+				: AbstractArrow.Pickup.ALLOWED;
 		level.addFreshEntity(trident);
 		level.playSound(null, eye.x, eye.y, eye.z,
 				SoundEvents.TRIDENT_THROW.value(), SoundSource.PLAYERS, 1.0F, 1.0F);
 		this.tridentThrowCooldown = TRIDENT_THROW_COOLDOWN;
 		tracker.record(tick, "trident",
 				"ranged finisher at " + (Math.round(distance * 10.0) / 10.0)
-						+ " blocks (Loyalty return)");
+						+ " blocks (" + (loyalty > 0 ? "Loyalty return" : "consumed — retrievable") + ")");
 		return true;
 	}
 
@@ -828,6 +967,30 @@ public class CompanionCombatGoal extends Goal {
 	 * particles spawn via {@code sendParticles} — {@code LevelEvent}
 	 * has no PARTICLES_CRIT in 26.4.
 	 */
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 7a): immediate spacing after a
+	 * falling-crit strike. Half the impulse pushes straight away from the
+	 * target, half pushes laterally — a pure backpedal is trivial to
+	 * chase, a side-step is not — so the opponent's next melee swing
+	 * whiffs instead of trading blows.
+	 */
+	private void critSpacingImpulse(LivingEntity target, CompanionDebugTracker tracker, int tick) {
+		Vec3 away = this.companion.position().subtract(target.position());
+		away = new Vec3(away.x, 0.0D, away.z);
+		if (away.lengthSqr() < 1.0E-4) {
+			away = new Vec3(0.0D, 0.0D, 1.0D);
+		} else {
+			away = away.normalize();
+		}
+		double sideSign = this.companion.getRandom().nextBoolean() ? 1.0D : -1.0D;
+		Vec3 lateral = new Vec3(-away.z * sideSign, 0.0D, away.x * sideSign);
+		Vec3 impulse = away.scale(0.70D).add(lateral.scale(0.45D)).normalize().scale(0.30D);
+		Vec3 motion = this.companion.getDeltaMovement();
+		this.companion.setDeltaMovement(motion.x + impulse.x, motion.y, motion.z + impulse.z);
+		this.companion.syncMotion();
+		tracker.record(tick, "crit", "hit-and-retreat spacing impulse");
+	}
+
 	private void doCritStrike(LivingEntity target, CompanionDebugTracker tracker, int tick) {
 		AttributeInstance attackAttribute = this.companion.getAttribute(Attributes.ATTACK_DAMAGE);
 		Identifier critId = Identifier.fromNamespaceAndPath(AICompanion.MOD_ID, "companion_crit");
@@ -976,9 +1139,11 @@ public class CompanionCombatGoal extends Goal {
 	private void tickFlee(LivingEntity target, boolean creeperThreat, CompanionDebugTracker tracker, int tick) {
 		tracker.setSpeedMode("sprint");
 		CompanionSpeeds.setSprinting(this.companion, true);
-		// Low-HP / healing-retreat flight chains safe sprint + jump hops
-		// (spec 5B item 8); the creeper fuse keeps the ground line instead.
-		if (!creeperThreat && CompanionLocomotion.tryBhop(this.companion, 0.42D)) {
+		// Phase 6 polish (spec 1.21.4 item 3): FLEE and the healing
+		// retreat chain sprint-jumps continuously — including while a
+		// creeper fuse is burning, since distance is exactly what defuses
+		// the blast. HealingRetreat lands in here too (it is a FLEE).
+		if (CompanionLocomotion.tryBhop(this.companion, 0.42D)) {
 			tracker.record(tick, "bhop", "flee bhop — escape vector");
 		}
 
@@ -1019,9 +1184,68 @@ public class CompanionCombatGoal extends Goal {
 				}
 			}
 			if (!reached) {
-				tracker.record(tick, "flee", "cornered — no escape path");
+				// Phase 6 polish (spec 1.21.4 item 6): NEVER freeze when
+				// cornered. Sweep all 8 compass directions (0..315 degrees),
+				// keep the first 2-block step with a safe landing
+				// (isSafeDodgeLanding), then chain a sprint-jump toward the
+				// most open of them instead of standing still in the trap.
+				Vec3 breakout = this.corneredBreakoutDirection(origin);
+				if (breakout != null) {
+					BlockPos step = origin.offset(
+							(int) Math.round(breakout.x * 2.0D), 0,
+							(int) Math.round(breakout.z * 2.0D));
+					this.companion.getNavigation().moveTo(
+							step.getX(), step.getY(), step.getZ(), FLEE_SPEED);
+					CompanionSpeeds.setSprinting(this.companion, true);
+					if (CompanionLocomotion.tryBhop(this.companion, 0.42D)) {
+						tracker.record(tick, "bhop",
+								"cornered breakout jump toward " + step.toShortString());
+					}
+					if (tick - this.lastModeRecordTick >= MODE_RECORD_INTERVAL) {
+						this.lastModeRecordTick = tick;
+						tracker.record(tick, "flee",
+								"cornered — 8-way breakout -> " + step.toShortString());
+					}
+				} else if (tick - this.lastModeRecordTick >= MODE_RECORD_INTERVAL) {
+					this.lastModeRecordTick = tick;
+					tracker.record(tick, "flee",
+							"cornered — no escape path (shielding, still fighting)");
+				}
 			}
 		}
+	}
+
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 6): the most open of the 8 compass
+	 * directions (0, 45, ... 315 degrees) that offers a 2-block step with
+	 * a landing {@code isSafeDodgeLanding} accepts — or {@code null} when
+	 * every direction is blocked. Never returns a direction that walks the
+	 * companion into lava, off a cliff or into a wall.
+	 */
+	private @Nullable Vec3 corneredBreakoutDirection(BlockPos origin) {
+		Level level = this.companion.level();
+		Vec3 best = null;
+		double bestScore = Double.NEGATIVE_INFINITY;
+		for (int degrees = 0; degrees < 360; degrees += 45) {
+			double radians = Math.toRadians(degrees);
+			Vec3 dir = new Vec3(Math.sin(radians), 0.0D, Math.cos(radians));
+			if (!isSafeDodgeLanding(level, this.companion.position(), dir)) {
+				continue;
+			}
+			BlockPos step = origin.offset(
+					(int) Math.round(dir.x * 2.0D), 0, (int) Math.round(dir.z * 2.0D));
+			if (!HazardScanner.isPassable(level, step)
+					|| !HazardScanner.isPassable(level, step.above())) {
+				continue;
+			}
+			// Widest open space wins; a small open-area score breaks ties.
+			double score = HazardScanner.scoreArea(level, step, 1);
+			if (score > bestScore) {
+				bestScore = score;
+				best = dir;
+			}
+		}
+		return best;
 	}
 
 	/**
@@ -1312,6 +1536,92 @@ public class CompanionCombatGoal extends Goal {
 		return nearest;
 	}
 
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 4): true while any live Creeper
+	 * inside {@code radius} still burns a fuse at or above {@code minSwell}
+	 * (or is already ignited). {@code minSwell == 0.0F} asks the stricter
+	 * "every fuse fully out" question used to release the shield hold.
+	 */
+	private boolean creeperFuseLive(double radius, float minSwell) {
+		AABB box = this.companion.getBoundingBox().inflate(radius);
+		double maxDistSqr = radius * radius;
+		for (Creeper creeper : this.companion.level().getEntitiesOfClass(Creeper.class, box,
+				candidate -> candidate.isAlive()
+						&& this.companion.distanceToSqr(candidate) <= maxDistSqr)) {
+			if (creeper.isIgnited() || creeper.getSwelling(1.0F) > minSwell) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 4): face the armed Creeper — the
+	 * averaged bisector yaw when several are inside the defence range,
+	 * otherwise the hottest single fuse.
+	 */
+	private void faceArmedCreeper() {
+		AABB box = this.companion.getBoundingBox().inflate(CREEPER_DEFENCE_RANGE);
+		double maxDistSqr = CREEPER_DEFENCE_RANGE * CREEPER_DEFENCE_RANGE;
+		List<Vec3> threats = new ArrayList<>();
+		Creeper hottest = null;
+		double hottestSwell = -1.0F;
+		for (Creeper creeper : this.companion.level().getEntitiesOfClass(Creeper.class, box,
+				candidate -> candidate.isAlive()
+						&& this.companion.distanceToSqr(candidate) <= maxDistSqr
+						&& (candidate.isIgnited()
+								|| candidate.getSwelling(1.0F) > CREEPER_FUSE_HOT_SWELL))) {
+			threats.add(creeper.position());
+			float swell = creeper.getSwelling(1.0F);
+			if (swell > hottestSwell) {
+				hottestSwell = swell;
+				hottest = creeper;
+			}
+		}
+		if (threats.isEmpty()) {
+			return;
+		}
+		double yaw = CombatTactics.bisectorYaw(
+				this.companion.getX(), this.companion.getZ(), this.companion.getYRot(), threats);
+		if (Double.isNaN(yaw) && hottest != null) {
+			this.faceToward(hottest.getX(), hottest.getZ());
+			return;
+		}
+		this.faceYaw((float) yaw);
+	}
+
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 4): the inbound arrow with the
+	 * shortest impact time, as long as it lands within
+	 * {@code maxImpactTicks}. Shares the ray-clip filter with
+	 * {@link #nearestIncomingArrow()} so only shots actually aimed at the
+	 * companion count.
+	 */
+	private @Nullable AbstractArrow nearestIncomingArrowWithin(double maxImpactTicks) {
+		Level level = this.companion.level();
+		AABB scan = this.companion.getBoundingBox().inflate(10.0);
+		AABB dangerZone = this.companion.getBoundingBox().inflate(0.6);
+		AbstractArrow best = null;
+		double bestImpact = maxImpactTicks;
+		for (AbstractArrow candidate : level.getEntitiesOfClass(AbstractArrow.class, scan,
+				incoming -> incoming.isAlive() && incoming.getOwner() != this.companion)) {
+			Vec3 velocity = candidate.getDeltaMovement();
+			if (velocity.lengthSqr() < 1.0E-4) {
+				continue;
+			}
+			Vec3 rayEnd = candidate.position().add(velocity.scale(40.0));
+			if (dangerZone.clip(candidate.position(), rayEnd).isEmpty()) {
+				continue;
+			}
+			double impact = this.arrowImpactTicks(candidate);
+			if (impact <= bestImpact) {
+				bestImpact = impact;
+				best = candidate;
+			}
+		}
+		return best;
+	}
+
 	/** Ticks until an arrow at its current speed reaches the companion. */
 	private double arrowImpactTicks(AbstractArrow arrow) {
 		double speed = arrow.getDeltaMovement().length();
@@ -1337,6 +1647,37 @@ public class CompanionCombatGoal extends Goal {
 		if (this.companion.isUsingItem() && this.isRangedWeapon(this.companion.getUseItem())) {
 			return;
 		}
+		CompanionDebugTracker tracker = this.getTracker();
+		int tick = this.companion.tickCount;
+
+		// Phase 6 polish (spec 1.21.4 item 4): strict Creeper defence.
+		// The latch closes on the first hot fuse (swell > 0.15 or ignited)
+		// and only opens again once EVERY nearby fuse is back at swell == 0,
+		// so the shield never blinks out during the last ticks of the fuse.
+		boolean fuseHot = this.creeperFuseLive(CREEPER_DEFENCE_RANGE, CREEPER_FUSE_HOT_SWELL);
+		if (fuseHot) {
+			this.creeperDefenceHold = true;
+		} else if (!this.creeperFuseLive(CREEPER_DEFENCE_RANGE, 0.0F)) {
+			this.creeperDefenceHold = false;
+		}
+		boolean armedCreeper = this.creeperDefenceHold;
+		if (armedCreeper) {
+			// Face the single fuse — or the bisector yaw of several — so the
+			// blocking hemisphere and the raised shield both point at it.
+			this.faceArmedCreeper();
+		}
+
+		// Phase 6 polish (spec 1.21.4 item 4): any arrow landing within
+		// 10 ticks cancels the shield cooldown outright, turns the
+		// companion toward that shot and holds the shield while the volley
+		// is still in the air.
+		AbstractArrow urgent = this.nearestIncomingArrowWithin(URGENT_ARROW_IMPACT_TICKS);
+		if (urgent != null) {
+			this.shieldCooldownTicks = 0;
+			this.arrowHoldUntil = Math.max(this.arrowHoldUntil, tick + ARROW_HOLD_TICKS);
+			this.faceToward(urgent.getX(), urgent.getZ());
+		}
+
 		InteractionHand hand = this.shieldHand();
 		if (hand == null) {
 			if (this.companion.isUsingItem()) {
@@ -1344,8 +1685,6 @@ public class CompanionCombatGoal extends Goal {
 			}
 			return;
 		}
-		CompanionDebugTracker tracker = this.getTracker();
-		int tick = this.companion.tickCount;
 
 		// Rhythmic timers (spec 4A item 5): decay first.
 		if (this.shieldCooldownTicks > 0) {
@@ -1393,6 +1732,15 @@ public class CompanionCombatGoal extends Goal {
 		}
 		this.lastArrowImpact = impact;
 
+		// Phase 6 polish (spec 1.21.4 item 4): an armed Creeper inside
+		// 5.5 blocks strictly forbids a shield drop — raise and hold until
+		// every nearby fuse reaches swell == 0.
+		if (armedCreeper) {
+			this.raiseShield(hand, tracker, tick,
+					"armed creeper within " + CREEPER_DEFENCE_RANGE + " — shield held");
+			return;
+		}
+
 		// Multi-threat bisector (spec 5A item 2): 2+ primed creepers or
 		// inbound arrows inside the forward 180° arc → face the averaged
 		// bisector and raise.
@@ -1402,8 +1750,10 @@ public class CompanionCombatGoal extends Goal {
 		}
 
 		// Counter window: the shield stays DOWN so counter-strikes land —
-		// except while the arrow hold from a passed arrow is open (spec 5A).
-		if (this.shieldCooldownTicks > 0 && tick > this.arrowHoldUntil) {
+		// except while the arrow hold from a passed arrow is open (spec 5A),
+		// or while an armed Creeper holds the shield (spec 1.21.4 item 4:
+		// a dropped shield inside 5.5 blocks lets the blast land).
+		if (this.shieldCooldownTicks > 0 && tick > this.arrowHoldUntil && !armedCreeper) {
 			if (this.companion.isUsingItem()) {
 				this.companion.stopUsingItem();
 			}
@@ -1942,14 +2292,9 @@ public class CompanionCombatGoal extends Goal {
 	 */
 	private boolean hasLineOfFire(LivingEntity target) {
 		Vec3 eye = this.companion.getEyePosition();
-		double height = target.getBbHeight();
-		Vec3[] points = {
-				new Vec3(target.getX(), target.getY() + height * 0.9, target.getZ()),
-				new Vec3(target.getX(), target.getY() + height * 0.55, target.getZ()),
-				new Vec3(target.getX(), target.getY() + height * 0.2, target.getZ()),
-		};
 		Level level = this.companion.level();
-		for (Vec3 point : points) {
+		for (Vec3 point : lineOfFirePoints(eye, target.getX(), target.getY(),
+				target.getZ(), target.getBbHeight())) {
 			ClipContext context = new ClipContext(eye, point,
 					ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, this.companion);
 			if (level.clip(context).getType() == HitResult.Type.MISS) {
@@ -1958,6 +2303,35 @@ public class CompanionCombatGoal extends Goal {
 		}
 		return false;
 	}
+
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 8b): the multi-point hitbox rays used
+	 * for the line-of-fire test — three heights (eyes / chest / feet), each
+	 * sampled at the centre plus a 0.45-block margin on BOTH sides
+	 * perpendicular to the shot. A grass tuft, a slab lip or a terrain edge
+	 * clipping ONE point can no longer report "all hitbox points obstructed".
+	 * Returns 9 points (3 heights x 3 lateral offsets).
+	 */
+	public static List<Vec3> lineOfFirePoints(Vec3 eye, double targetX, double targetY,
+			double targetZ, double targetHeight) {
+		double[] heights = {0.9, 0.55, 0.2};
+		double margin = 0.45;
+		double dx = targetX - eye.x;
+		double dz = targetZ - eye.z;
+		double horizontal = Math.hypot(dx, dz);
+		Vec3 side = horizontal < 1.0E-4
+				? new Vec3(1.0D, 0.0D, 0.0D)
+				: new Vec3(-dz / horizontal, 0.0D, dx / horizontal);
+		List<Vec3> points = new ArrayList<>();
+		for (double h : heights) {
+			Vec3 centre = new Vec3(targetX, targetY + targetHeight * h, targetZ);
+			for (double offset : new double[] {0.0D, margin, -margin}) {
+				points.add(centre.add(side.x * offset, 0.0D, side.z * offset));
+			}
+		}
+		return points;
+	}
+
 
 	/**
 	 * Reposition pass while every hitbox point is obstructed (spec 6
