@@ -73,6 +73,7 @@ public final class ParkourPlanner {
 
 		Frame goalFrame = null;
 		int expansions = 0;
+		Scratch scratch = new Scratch();
 		long budgetDeadline = System.nanoTime() + PLAN_BUDGET_NANOS;
 		while (!open.isEmpty() && expansions < MAX_EXPANSIONS && System.nanoTime() < budgetDeadline) {
 			Frame current = open.poll();
@@ -85,7 +86,7 @@ public final class ParkourPlanner {
 				goalFrame = current;
 				break;
 			}
-			for (Edge edge : edges(level, current.pos, goalFeet, radius)) {
+			for (Edge edge : edges(level, current.pos, goalFeet, radius, scratch)) {
 				if (closed.contains(edge.to())) {
 					continue;
 				}
@@ -147,57 +148,62 @@ public final class ParkourPlanner {
 		return steps;
 	}
 
-	private static List<Edge> edges(Level level, BlockPos from, BlockPos goal, int radius) {
+	/**
+	 * Per-plan caches: one {@code plan()} call explores a single world
+	 * snapshot, so floor scans, walkability flags and hazard-buffer cells
+	 * are computed once per unique position. The union hazard scan in
+	 * {@link #edges} is what keeps a plan inside
+	 * {@link #PLAN_BUDGET_NANOS} — per-candidate 5x5x3 buffer scans used
+	 * to dominate the wall-clock budget (~70% of every expansion).
+	 */
+	private static final class Scratch {
+		/** column + scan-start Y -> floorY, or -1 for void/hazard columns. */
+		final Map<Long, Integer> floors = new HashMap<>();
+		/** position -> floor top (y + shape height), NaN for voids. */
+		final Map<Long, Double> tops = new HashMap<>();
+		/** standing node -> walkable flag. */
+		final Map<Long, Boolean> walkable = new HashMap<>();
+		/** cell -> isBufferedHazardBlock, filled lazily across expansions. */
+		final Map<Long, Boolean> hazardCell = new HashMap<>();
+	}
+
+	private static List<Edge> edges(Level level, BlockPos from, BlockPos goal, int radius, Scratch scratch) {
 		List<Edge> result = new ArrayList<>(64);
-		// Actual walking surface under the start node. Integer Ys lie on
-		// floors whose top is below a full block (dirt paths 0.9375, slabs,
-		// snow layers): there the feet block itself is solid, and a Y-based
-		// comparison misreads flat ground as an unwalkable +1 step-up — the
-		// planner then reported "no path" on ordinary terrain.
-		Double fromTop = HazardScanner.floorTop(level, from, from.getY());
+		Double fromTop = cachedFloorTop(level, from, scratch);
 		if (fromTop == null) {
 			return result;
 		}
 
-		// Walk edges: 8 neighbours, flat or down only (drops ≤ 3 come from the
-		// floor-scan depth). Step-ups above the vanilla step height are
-		// physically impossible to walk, so they become jump edges below.
-		//
-		// Diagonal corner-to-corner moves (|dx| == |dz| == 1, gain == 0) are
-		// allowed even when the two orthogonal side cells are air/drops
-		// (spec item 2): only the diagonal landing itself needs a safe floor
-		// and passable headroom — corner cuts across void corners must route.
+		// Pass 1 — walk edges (8 neighbours, flat or down only; step-ups
+		// become jump edges below) and jump landings (up to MAX_JUMP_OFFSET
+		// away, gains capped at +1). Hazard-buffer tests are deferred to
+		// the union scan in pass 2.
+		List<BlockPos> walkNodes = new ArrayList<>(8);
+		List<Double> walkBase = new ArrayList<>(8);
+		List<BlockPos> landings = new ArrayList<>(16);
+		List<Double> jumpCosts = new ArrayList<>(16);
 		for (int dx = -1; dx <= 1; dx++) {
 			for (int dz = -1; dz <= 1; dz++) {
 				if (dx == 0 && dz == 0) {
 					continue;
 				}
 				BlockPos column = from.offset(dx, 0, dz);
-				Integer floorY = findSafeFloor(level, column, from.getY());
+				Integer floorY = cachedSafeFloor(level, column, from.getY(), scratch);
 				if (floorY == null) {
 					continue;
 				}
 				BlockPos node = new BlockPos(column.getX(), floorY + 1, column.getZ());
-				double nodeTop = HazardScanner.floorTopAt(level, new BlockPos(column.getX(), floorY, column.getZ()));
+				double nodeTop = cachedFloorTopAt(level, new BlockPos(column.getX(), floorY, column.getZ()), scratch);
 				if (nodeTop - fromTop > HazardScanner.STEP_HEIGHT + 1.0E-6) {
-					// Genuine step-up: handled by the jump edges below.
 					continue;
 				}
-				if (!inBounds(node, goal, radius) || !isWalkableNode(level, node)) {
+				if (!inBounds(node, goal, radius) || !cachedWalkable(level, node, scratch)) {
 					continue;
 				}
-				double cost = 1.0 + Math.abs(nodeTop - fromTop) * 0.5
-						+ hazardProximityCost(level, node);
-				result.add(new Edge(node, cost, false));
+				walkNodes.add(node);
+				walkBase.add(1.0 + Math.abs(nodeTop - fromTop) * 0.5);
 			}
 		}
-
-		// Jump edges: landings up to 4 blocks away in ANY direction — positive
-		// AND negative X/Z (gaps behind the companion, e.g. a westbound run)
-		// and non-square diagonals like (+2, +1) between floating islands. The
-		// bounding rectangle between start and landing must be floorless so the
-		// jump never skips a walkable shortcut. Gains are capped at +1; drops
-		// come from the floor-scan depth (≤ 3).
 		for (int offsetX = -MAX_JUMP_OFFSET; offsetX <= MAX_JUMP_OFFSET; offsetX++) {
 			for (int offsetZ = -MAX_JUMP_OFFSET; offsetZ <= MAX_JUMP_OFFSET; offsetZ++) {
 				if (offsetX == 0 && offsetZ == 0) {
@@ -205,13 +211,12 @@ public final class ParkourPlanner {
 				}
 				int span = Math.max(Math.abs(offsetX), Math.abs(offsetZ));
 				BlockPos column = from.offset(offsetX, 0, offsetZ);
-				Integer floorY = findSafeFloor(level, column, from.getY());
+				Integer floorY = cachedSafeFloor(level, column, from.getY(), scratch);
 				if (floorY == null) {
 					continue;
 				}
 				BlockPos landing = new BlockPos(column.getX(), floorY + 1, column.getZ());
-				double landingTop = HazardScanner.floorTopAt(level,
-						new BlockPos(column.getX(), floorY, column.getZ()));
+				double landingTop = cachedFloorTopAt(level, new BlockPos(column.getX(), floorY, column.getZ()), scratch);
 				double gain = landingTop - fromTop;
 				if (gain > HazardScanner.MAX_LANDING_RISE + 1.0E-6) {
 					continue;
@@ -224,38 +229,147 @@ public final class ParkourPlanner {
 				// (span 1) +1 step-up hops in place — diagonal neighbours
 				// around a roof or spiral staircase normally have floors in
 				// the corner cells, which must not veto the edge.
-				if (span >= 2 && !rectangleIsFloorless(level, from, offsetX, offsetZ)) {
+				if (span >= 2 && !rectangleIsFloorless(level, from, offsetX, offsetZ, scratch)) {
 					continue;
 				}
-				if (!inBounds(landing, goal, radius) || !isWalkableNode(level, landing)) {
+				if (!inBounds(landing, goal, radius) || !cachedWalkable(level, landing, scratch)) {
 					continue;
 				}
-				// Safe-landing contract: jumps never LAND inside the hazard
-				// clearance buffer (a 3-block lava wall stays unjumpable) —
-				// only walk nodes may stand next to a hazard, at a penalty.
-				if (HazardScanner.isWithinHazardBuffer(level, landing)) {
-					continue;
-				}
-				double cost = 3.0 + (span - 1) * 0.4 + Math.abs(gain) * 0.5;
-				result.add(new Edge(landing, cost, true));
-				// Two-stage ascending chains come out of the natural
-				// expansion: the +1 step-up landing is itself a node whose
-				// jump edges continue across the gap onto a higher platform
-				// (spec item 3) — the elevation-scoped floorless check
-				// (item 4) keeps the depression under the gap from vetoing
-				// that second jump.
+				landings.add(landing);
+				jumpCosts.add(3.0 + (span - 1) * 0.4 + Math.abs(gain) * 0.5);
 			}
+		}
+
+		// Pass 2 — one union scan of every hazard-buffer cell any candidate
+		// standing spot could care about (its own 5x5x3 box), cached at the
+		// cell level across the whole plan; the exact clearance test then
+		// runs only against the cells that really are buffered hazards.
+		// Identical semantics to HazardScanner.isWithinHazardBuffer.
+		List<long[]> hazards = new ArrayList<>();
+		if (!walkNodes.isEmpty() || !landings.isEmpty()) {
+			HashSet<Long> seen = new HashSet<>();
+			for (int i = 0; i < walkNodes.size(); i++) {
+				collectHazardCells(level, walkNodes.get(i), seen, scratch, hazards);
+			}
+			for (BlockPos landing : landings) {
+				collectHazardCells(level, landing, seen, scratch, hazards);
+			}
+		}
+		for (int i = 0; i < walkNodes.size(); i++) {
+			BlockPos node = walkNodes.get(i);
+			double cost = walkBase.get(i)
+					+ (withinBuffer(node, hazards) ? HAZARD_PROXIMITY_COST : 0.0);
+			result.add(new Edge(node, cost, false));
+		}
+		for (int i = 0; i < landings.size(); i++) {
+			BlockPos landing = landings.get(i);
+			// Safe-landing contract: jumps never LAND inside the hazard
+			// clearance buffer (a 3-block lava wall stays unjumpable) —
+			// only walk nodes may stand next to a hazard, at a penalty.
+			if (withinBuffer(landing, hazards)) {
+				continue;
+			}
+			result.add(new Edge(landing, jumpCosts.get(i), true));
 		}
 		return result;
 	}
 
 	/**
+	 * Fill {@code hazards} with every buffered-hazard cell inside the
+	 * 5x5x3 box around {@code spot} that is not already recorded, reading
+	 * each unique cell at most once for the whole plan.
+	 */
+	private static void collectHazardCells(Level level, BlockPos spot, HashSet<Long> seen,
+			Scratch scratch, List<long[]> hazards) {
+		for (int dx = -2; dx <= 2; dx++) {
+			for (int dz = -2; dz <= 2; dz++) {
+				for (int dy = -1; dy <= 1; dy++) {
+					BlockPos cell = spot.offset(dx, dy, dz);
+					long key = cell.asLong();
+					if (!seen.add(key)) {
+						continue;
+					}
+					Boolean hazard = scratch.hazardCell.get(key);
+					if (hazard == null) {
+						hazard = HazardScanner.isBufferedHazardBlock(level.getBlockState(cell));
+						scratch.hazardCell.put(key, hazard);
+					}
+					if (hazard) {
+						hazards.add(new long[] {cell.getX(), cell.getZ()});
+					}
+				}
+			}
+		}
+	}
+
+	/**
+	 * Exact port of the horizontal clearance test in
+	 * {@link HazardScanner#isWithinHazardBuffer(Level, BlockPos)} against a
+	 * pre-scanned hazard-cell list.
+	 */
+	private static boolean withinBuffer(BlockPos spot, List<long[]> hazards) {
+		if (hazards.isEmpty()) {
+			return false;
+		}
+		double px = spot.getX() + 0.5;
+		double pz = spot.getZ() + 0.5;
+		for (long[] hazard : hazards) {
+			double closestX = Math.max(hazard[0], Math.min(px, hazard[0] + 1.0));
+			double closestZ = Math.max(hazard[1], Math.min(pz, hazard[1] + 1.0));
+			if (Math.hypot(px - closestX, pz - closestZ) < HazardScanner.HAZARD_CLEARANCE) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private static Double cachedFloorTop(Level level, BlockPos from, Scratch scratch) {
+		Double cached = scratch.tops.get(from.asLong());
+		if (cached == null) {
+			Double top = HazardScanner.floorTop(level, from, from.getY());
+			cached = top == null ? Double.NaN : top;
+			scratch.tops.put(from.asLong(), cached);
+		}
+		return cached.isNaN() ? null : cached;
+	}
+
+	private static double cachedFloorTopAt(Level level, BlockPos floorPos, Scratch scratch) {
+		Double cached = scratch.tops.get(floorPos.asLong());
+		if (cached == null) {
+			cached = HazardScanner.floorTopAt(level, floorPos);
+			scratch.tops.put(floorPos.asLong(), cached);
+		}
+		return cached;
+	}
+
+	private static Integer cachedSafeFloor(Level level, BlockPos column, int feetY, Scratch scratch) {
+		long key = new BlockPos(column.getX(), feetY, column.getZ()).asLong();
+		Integer cached = scratch.floors.get(key);
+		if (cached == null) {
+			Integer floor = findSafeFloor(level, column, feetY);
+			cached = floor == null ? -1 : floor;
+			scratch.floors.put(key, cached);
+		}
+		return cached == -1 ? null : cached;
+	}
+
+	private static boolean cachedWalkable(Level level, BlockPos node, Scratch scratch) {
+		Boolean cached = scratch.walkable.get(node.asLong());
+		if (cached == null) {
+			cached = isWalkableNode(level, node);
+			scratch.walkable.put(node.asLong(), cached);
+		}
+		return cached;
+	}
+
+	/**
 	 * True when every cell strictly between {@code from} and the landing lacks
 	 * a safe floor. Handles signed offsets: the interior is the rectangle
-	 * spanned from (0,0) to (offsetX, offsetZ) in both directions, minus the
-	 * two endpoints (takeoff block and landing block).
+	 * spanned from (0,0) to (offsetX, offsetZ) in both directions, minus
+	 * the two endpoints (takeoff block and landing block).
 	 */
-	private static boolean rectangleIsFloorless(Level level, BlockPos from, int offsetX, int offsetZ) {
+	private static boolean rectangleIsFloorless(Level level, BlockPos from, int offsetX, int offsetZ,
+			Scratch scratch) {
 		int startX = Math.min(0, offsetX);
 		int endX = Math.max(0, offsetX);
 		int startZ = Math.min(0, offsetZ);
@@ -265,7 +379,7 @@ public final class ParkourPlanner {
 				if ((sx == 0 && sz == 0) || (sx == offsetX && sz == offsetZ)) {
 					continue;
 				}
-				Integer floor = findSafeFloor(level, from.offset(sx, 0, sz), from.getY());
+				Integer floor = cachedSafeFloor(level, from.offset(sx, 0, sz), from.getY(), scratch);
 				if (floor != null && floor >= from.getY() - 1) {
 					// Elevation-scoped (spec item 4): only a floor at or above
 					// from.getY() - 1 is a real ledge blocking the horizontal/
@@ -296,11 +410,6 @@ public final class ParkourPlanner {
 			return y;
 		}
 		return null;
-	}
-
-	/** Extra cost for standing inside the hazard clearance buffer (see the constant). */
-	private static double hazardProximityCost(Level level, BlockPos node) {
-		return HazardScanner.isWithinHazardBuffer(level, node) ? HAZARD_PROXIMITY_COST : 0.0;
 	}
 
 	private static boolean isWalkableNode(Level level, BlockPos node) {
