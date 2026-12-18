@@ -545,9 +545,10 @@ public class CompanionCombatGoal extends Goal {
 		if (this.tridentThrowCooldown > 0) {
 			this.tridentThrowCooldown--;
 		}
-		if (this.fleeTicks <= 0 && !this.healingRetreat && !this.isConsuming()
+		if (this.fleeTicks <= 0 && !this.healingRetreat
+				&& !this.companion.isConsuming()
 				&& this.tryTridentThrow(target, distance, tracker, tick)) {
-			return true;
+			return;
 		}
 
 		// --- Ranged bow engagement (spec 5B item 7): bow + arrows equipped
@@ -738,7 +739,7 @@ public class CompanionCombatGoal extends Goal {
 			this.maceSlamCooldown--;
 			return false;
 		}
-		if (!this.companion.getMainHandItem().getItem() instanceof MaceItem) {
+		if (!(this.companion.getMainHandItem().getItem() instanceof MaceItem)) {
 			return false;
 		}
 		if (!this.companion.onGround() || MaceItem.canSmashAttack(this.companion)) {
