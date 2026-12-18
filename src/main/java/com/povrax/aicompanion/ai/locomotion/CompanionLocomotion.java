@@ -689,12 +689,29 @@ public final class CompanionLocomotion {
 		if (motion.x * motion.x + motion.z * motion.z > 0.0025D) {
 			heading = new Vec3(motion.x, 0.0D, motion.z).normalize();
 		} else {
-			Vec3 look = companion.getLookAngle();
-			double horizontal = Math.sqrt(look.x * look.x + look.z * look.z);
-			if (horizontal < 0.05D) {
-				return false;
+			// Round-2: a stationary body LOOKS at its target, so falling
+			// back to the look vector launches the hop straight at the
+			// thing being fled — which cancels the retreat outright (the
+			// 0.36 forward impulse beats the navigation's walk). Follow
+			// the PATH's destination instead; the look direction only
+			// remains as a last resort when no path is set.
+			heading = null;
+			BlockPos pathTarget = companion.getNavigation().getTargetPos();
+			if (pathTarget != null) {
+				double tx = pathTarget.getX() + 0.5D - companion.getX();
+				double tz = pathTarget.getZ() + 0.5D - companion.getZ();
+				if (tx * tx + tz * tz > 0.1225D) {
+					heading = new Vec3(tx, 0.0D, tz).normalize();
+				}
 			}
-			heading = new Vec3(look.x, 0.0D, look.z).normalize();
+			if (heading == null) {
+				Vec3 look = companion.getLookAngle();
+				double horizontal = Math.sqrt(look.x * look.x + look.z * look.z);
+				if (horizontal < 0.05D) {
+					return false;
+				}
+				heading = new Vec3(look.x, 0.0D, look.z).normalize();
+			}
 		}
 		// Round-2 spec item 4: no hop while the body is still swinging.
 		// With the gate open the launch follows the body instead of the
