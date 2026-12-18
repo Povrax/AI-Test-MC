@@ -209,14 +209,17 @@ public class CompanionPolishGameTest {
 		// has even let the combat goal start. Crawling in from x=6 it is
 		// still in the air — and inside the 10-tick urgent window — for
 		// the whole assertion period.
-		AbstractArrow arrow = helper.spawn(EntityTypes.ARROW, new BlockPos(6, 2, 4));
-		// shoot() launches the projectile properly (a bare setDeltaMovement
-		// leaves the arrow to drop onto the floor and stick), and the
-		// upward aim cancels arrow gravity so it is still inbound when the
-		// shield pass looks at it.
-		arrow.shoot(-1.0D, 0.15D, 0.0D, 0.35F, 0.0F);
+		// Launch the volley AFTER the fight is live (canUse() only gets
+		// one check per 20 game ticks) and high enough that the parabolic
+		// arc has not yet dropped it onto the floor when we look — a shot
+		// from y=2 lands inside six ticks, long before the shield pass
+		// ever runs. From y=4 it is still inbound at t25.
+		AbstractArrow arrow = helper.spawn(EntityTypes.ARROW, new BlockPos(6, 4, 4));
+		helper.runAfterDelay(16, () -> {
+			arrow.shoot(-1.0D, 0.15D, 0.0D, 0.35F, 0.0F);
+		});
 
-		helper.runAfterDelay(20, () -> {
+		helper.runAfterDelay(25, () -> {
 			String tail = companion.getDebugTracker().tailText(400);
 			int arrowsNearby = helper.getLevel().getEntitiesOfClass(AbstractArrow.class,
 					companion.getBoundingBox().inflate(16.0)).size();
