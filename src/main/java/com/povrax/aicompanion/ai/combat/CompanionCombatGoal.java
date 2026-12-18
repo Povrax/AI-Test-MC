@@ -1260,7 +1260,7 @@ public class CompanionCombatGoal extends Goal {
 				// keep the first 2-block step with a safe landing
 				// (isSafeDodgeLanding), then chain a sprint-jump toward the
 				// most open of them instead of standing still in the trap.
-				Vec3 breakout = this.corneredBreakoutDirection(origin);
+				Vec3 breakout = this.corneredBreakoutDirection(origin, away);
 				if (breakout != null) {
 					BlockPos step = origin.offset(
 							(int) Math.round(breakout.x * 2.0D), 0,
@@ -1291,11 +1291,21 @@ public class CompanionCombatGoal extends Goal {
 	 * a landing {@code isSafeDodgeLanding} accepts — or {@code null} when
 	 * every direction is blocked. Never returns a direction that walks the
 	 * companion into lava, off a cliff or into a wall.
+	 *
+	 * <p>Round-2 correction: a pure "widest open space" pick is arbitrary
+	 * on an open floor and happily steps TOWARDS the thing being fled,
+	 * which is how a 6.0-block retreat could end up closer to the threat
+	 * than it started. Among the safe candidates, the directions that
+	 * actually gain distance from {@code awayFrom} win first; the open
+	 * score only breaks ties inside that set (and is the sole criterion
+	 * when no safe direction points away at all).
 	 */
-	private @Nullable Vec3 corneredBreakoutDirection(BlockPos origin) {
+	private @Nullable Vec3 corneredBreakoutDirection(BlockPos origin, Vec3 awayFrom) {
 		Level level = this.companion.level();
-		Vec3 best = null;
-		double bestScore = Double.NEGATIVE_INFINITY;
+		Vec3 bestAway = null;
+		double bestAwayScore = Double.NEGATIVE_INFINITY;
+		Vec3 bestAny = null;
+		double bestAnyScore = Double.NEGATIVE_INFINITY;
 		for (int degrees = 0; degrees < 360; degrees += 45) {
 			double radians = Math.toRadians(degrees);
 			Vec3 dir = new Vec3(Math.sin(radians), 0.0D, Math.cos(radians));
@@ -1310,12 +1320,17 @@ public class CompanionCombatGoal extends Goal {
 			}
 			// Widest open space wins; a small open-area score breaks ties.
 			double score = HazardScanner.scoreArea(level, step, 1);
-			if (score > bestScore) {
-				bestScore = score;
-				best = dir;
+			if (score > bestAnyScore) {
+				bestAnyScore = score;
+				bestAny = dir;
+			}
+			double toward = dir.x * awayFrom.x + dir.z * awayFrom.z;
+			if (toward > 0.0 && score > bestAwayScore) {
+				bestAwayScore = score;
+				bestAway = dir;
 			}
 		}
-		return best;
+		return bestAway != null ? bestAway : bestAny;
 	}
 
 	/**

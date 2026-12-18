@@ -855,11 +855,22 @@ public class CompanionPolishGameTest {
 		// all on z=4. The deck sits high enough that classifyColumn's
 		// 4-block floor scan never reaches the structure's own y=0 floor,
 		// so the gap columns report COLUMN_VOID without depending on what
-		// exists below the structure.
+		// exists below the structure. The structure ships its own
+		// geometry, so the corridor is carved explicitly: air above the
+		// deck, and every block from y=1 to y=5 removed in the gap.
+		for (int x = 0; x <= 7; x++) {
+			helper.setBlock(new BlockPos(x, 5, 4), Blocks.AIR);
+			helper.setBlock(new BlockPos(x, 6, 4), Blocks.AIR);
+		}
 		for (int x = 0; x <= 2; x++) {
 			helper.setBlock(new BlockPos(x, 4, 4), Blocks.STONE);
 		}
 		helper.setBlock(new BlockPos(6, 4, 4), Blocks.STONE);
+		for (int x = 3; x <= 5; x++) {
+			for (int y = 1; y <= 5; y++) {
+				helper.setBlock(new BlockPos(x, y, 4), Blocks.AIR);
+			}
+		}
 
 		// Standing on the SECOND-to-last platform block: the old scan
 		// stopped at the solid block in front and missed the gap entirely.

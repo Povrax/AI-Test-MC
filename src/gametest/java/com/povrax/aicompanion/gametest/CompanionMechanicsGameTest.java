@@ -244,7 +244,8 @@ public final class CompanionMechanicsGameTest {
 				double distance = companion.distanceTo(creeper);
 				helper.assertTrue(distance >= 4.5,
 						Component.literal("the companion must retreat toward the 6.0 ring from the "
-								+ "primed creep, got " + distance));
+								+ "primed creep, got " + distance + ", tail:\n"
+								+ companion.getDebugTracker().tailText(50)));
 
 				// Phase 3: fuse goes cold (swell counts back down to 0) —
 				// the fight must re-engage. Reverse before swell reaches
