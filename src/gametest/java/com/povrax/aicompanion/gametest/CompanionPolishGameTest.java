@@ -217,9 +217,13 @@ public class CompanionPolishGameTest {
 
 		helper.runAfterDelay(30, () -> {
 			String tail = companion.getDebugTracker().tailText(400);
+			int arrowsNearby = helper.getLevel().getEntitiesOfClass(AbstractArrow.class,
+					companion.getBoundingBox().inflate(16.0)).size();
 			helper.assertTrue(companion.isUsingItem(),
-					Component.literal("an arrow about to land must raise the shield, tail:\n"
-							+ tail));
+					Component.literal("an arrow about to land must raise the shield (arrows in "
+							+ "range=" + arrowsNearby + ", arrow alive=" + arrow.isAlive()
+							+ ", at=" + arrow.blockPosition().toShortString()
+							+ ", vel=" + arrow.getDeltaMovement() + "), tail:\n" + tail));
 			helper.assertTrue(tail.contains("arrow") || tail.contains("shield"),
 					Component.literal("the arrow read must be recorded, tail:\n" + tail));
 			helper.succeed();
