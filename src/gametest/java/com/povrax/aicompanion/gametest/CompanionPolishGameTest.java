@@ -108,6 +108,14 @@ public class CompanionPolishGameTest {
 				Component.literal("the sprint-jump forward speed must be the vanilla 0.36, got "
 						+ CompanionLocomotion.BHOP_FORWARD_SPEED));
 
+		// Lay the floor the body and the landing cell stand on first —
+		// without it the spawn point is a hole and the launch never gets
+		// a grounded body to work with.
+		for (int x = 3; x <= 6; x++) {
+			for (int z = 3; z <= 5; z++) {
+				helper.setBlock(new BlockPos(x, 0, z), Blocks.STONE);
+			}
+		}
 		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
 
 		// A deliberate jump is never throttled by the speed clamp.
@@ -124,16 +132,19 @@ public class CompanionPolishGameTest {
 		// exist a few ticks after the spawn, never on tick 0. Retry until
 		// the body has actually settled rather than guessing the tick.
 		Runnable[] launch = new Runnable[1];
+		final int[] attempt = {0};
 		launch[0] = () -> {
+			attempt[0]++;
 			companion.setDeltaMovement(0.30D, 0.0D, 0.0D);
 			if (!CompanionLocomotion.tryBhop(companion, 0.42D)) {
-				if (companion.tickCount < 40) {
+				if (attempt[0] < 8) {
 					helper.runAfterDelay(5, launch[0]);
 					return;
 				}
 				helper.assertTrue(false, Component.literal(
 						"the companion never settled enough to sprint-jump (onGround="
-								+ companion.onGround() + ", y=" + companion.getY() + ")"));
+								+ companion.onGround() + ", y=" + companion.getY()
+								+ ", alive=" + companion.isAlive() + ")"));
 				return;
 			}
 			Vec3 motion = companion.getDeltaMovement();
