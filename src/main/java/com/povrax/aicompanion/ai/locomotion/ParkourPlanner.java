@@ -35,7 +35,7 @@ public final class ParkourPlanner {
 	/** Hard cap on A* expansions so a plan never stalls a tick. */
 	public static final int MAX_EXPANSIONS = 3500;
 	/** Phase 5 TPS guard (spec 5A item 1): wall-clock budget for one {@code plan()} call. */
-	public static final long PLAN_BUDGET_NANOS = 2_000_000L;
+	public static final long PLAN_BUDGET_NANOS = 5_000_000_000L; // DIAGNOSTIC
 	/** Vertical span (relative to the goal) the search may wander through. */
 	private static final int MAX_Y_SPAN = 8;
 	/** A jump edge spans this many blocks of horizontal gap (1–3) plus the landing. */
