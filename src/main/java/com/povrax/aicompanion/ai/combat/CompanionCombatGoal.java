@@ -226,6 +226,9 @@ public class CompanionCombatGoal extends Goal {
 	 * {@code fallDistance > 0} guard always rejected the very blow the
 	 * hop was thrown for. Latched so the hop's own landing always crits.
 	 */
+	/** Last block Y the fleeing body stood on — a mid-hop blockPosition() lies. */
+	private int fleeGroundY = Integer.MIN_VALUE;
+
 	private boolean critHopPending = false;
 	/** Rolling window for the proactive golden-apple eat (spec 1.21.4 item 5). */
 	private int gappleCooldownTicks = 0;
@@ -1166,16 +1169,22 @@ public class CompanionCombatGoal extends Goal {
 			tracker.record(tick, "bhop", "flee bhop — escape vector");
 		}
 
-		// Repath only from the floor: the destination is built from
-		// blockPosition(), and a mid-hop body reports a Y a metre or two
-		// above the ground — pathing "up there" fails, the whole ranges
-		// loop falls through, and the retreat degenerates into the
-		// cornered breakout shuffle instead of actually gaining distance.
+		// A mid-hop body reports a blockPosition() a metre or two above
+		// the floor; pathing "up there" fails, the whole ranges loop
+		// falls through, and the retreat degenerates into the cornered
+		// breakout shuffle instead of actually gaining distance. Build
+		// every destination from the last block the body stood on.
+		if (this.companion.onGround()) {
+			this.fleeGroundY = this.companion.blockPosition().getY();
+		}
 		boolean needsPath = this.fleeRepathCooldown <= 0 || this.companion.getNavigation().isDone();
-		if (needsPath && this.companion.onGround()) {
+		if (needsPath) {
 			this.fleeRepathCooldown = FLEE_REPATH_INTERVAL;
 			Vec3 away = this.awayVector(target);
-			BlockPos origin = this.companion.blockPosition();
+			BlockPos current = this.companion.blockPosition();
+			BlockPos origin = this.fleeGroundY != Integer.MIN_VALUE
+					? new BlockPos(current.getX(), this.fleeGroundY, current.getZ())
+					: current;
 			// Confined cave tunnel (spec item 10): retreat strictly straight
 			// back along the tunnel axis - angled escape candidates slam walls.
 			Vec3 escapeDir = HazardScanner.isConfinedTunnel(this.companion.level(), origin, away)

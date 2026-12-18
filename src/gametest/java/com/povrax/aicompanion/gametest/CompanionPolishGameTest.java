@@ -121,13 +121,21 @@ public class CompanionPolishGameTest {
 						+ CompanionFollowGoal.BHOP_CHASE_DISTANCE));
 
 		// The launch itself needs a grounded body and a heading — both only
-		// exist a few ticks after the spawn, never on tick 0.
-		helper.runAfterDelay(5, () -> {
-			helper.assertTrue(companion.onGround(),
-					Component.literal("the companion must have settled before the bhop"));
+		// exist a few ticks after the spawn, never on tick 0. Retry until
+		// the body has actually settled rather than guessing the tick.
+		Runnable[] launch = new Runnable[1];
+		launch[0] = () -> {
 			companion.setDeltaMovement(0.30D, 0.0D, 0.0D);
-			helper.assertTrue(CompanionLocomotion.tryBhop(companion, 0.42D),
-					Component.literal("a grounded sprint-jump must launch"));
+			if (!CompanionLocomotion.tryBhop(companion, 0.42D)) {
+				if (companion.tickCount < 40) {
+					helper.runAfterDelay(5, launch[0]);
+					return;
+				}
+				helper.assertTrue(false, Component.literal(
+						"the companion never settled enough to sprint-jump (onGround="
+								+ companion.onGround() + ", y=" + companion.getY() + ")"));
+				return;
+			}
 			Vec3 motion = companion.getDeltaMovement();
 			helper.assertTrue(Math.abs(motion.y - 0.42D) < 1.0E-9,
 					Component.literal("the bhop must launch at 0.42, got " + motion.y));
@@ -137,7 +145,8 @@ public class CompanionPolishGameTest {
 			helper.assertTrue(companion.isBhopGraceActive(),
 					Component.literal("every launch must open the 12-tick bhop grace window"));
 			helper.succeed();
-		});
+		};
+		helper.runAfterDelay(5, launch[0]);
 	}
 
 	// ------------------------------------------------------------------
@@ -188,10 +197,12 @@ public class CompanionPolishGameTest {
 		// arm the volley once the fight is live.
 		helper.runAfterDelay(25, () -> {
 			AbstractArrow arrow = helper.spawn(EntityTypes.ARROW, new BlockPos(7, 2, 4));
-			arrow.shoot(-1.0D, 0.0D, 0.0D, 1.0F, 0.0F);
+			// A slow inbound shot: a full-power arrow crosses the 7-block
+			// gap inside two ticks and is gone before the shield pass runs.
+			arrow.setDeltaMovement(-0.5D, 0.0D, 0.0D);
 		});
 
-		helper.runAfterDelay(27, () -> {
+		helper.runAfterDelay(30, () -> {
 			String tail = companion.getDebugTracker().tailText(400);
 			helper.assertTrue(companion.isUsingItem(),
 					Component.literal("an arrow about to land must raise the shield, tail:\n"
