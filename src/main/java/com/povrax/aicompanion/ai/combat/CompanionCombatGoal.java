@@ -1294,9 +1294,8 @@ public class CompanionCombatGoal extends Goal {
 							&& HazardScanner.isPassable(this.companion.level(), near.above())
 							&& !this.companion.level().getBlockState(below)
 									.getCollisionShape(this.companion.level(), below).isEmpty()) {
-						this.companion.getNavigation().moveTo(
+						stepped = this.companion.getNavigation().moveTo(
 								near.getX(), near.getY(), near.getZ(), FLEE_SPEED);
-						stepped = true;
 						if (tick - this.lastModeRecordTick >= MODE_RECORD_INTERVAL) {
 							this.lastModeRecordTick = tick;
 							tracker.record(tick, "flee", "escape step -> " + near.toShortString());

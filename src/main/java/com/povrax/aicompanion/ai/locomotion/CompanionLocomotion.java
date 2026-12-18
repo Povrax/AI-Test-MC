@@ -702,6 +702,12 @@ public final class CompanionLocomotion {
 				double tz = pathTarget.getZ() + 0.5D - companion.getZ();
 				if (tx * tx + tz * tz > 0.1225D) {
 					heading = new Vec3(tx, 0.0D, tz).normalize();
+				} else {
+					// The path has already delivered us: there is no runway
+					// left, and dropping to the look vector here would aim
+					// the launch at whatever the head last rested on — in a
+					// retreat that is the threat itself.
+					return false;
 				}
 			}
 			if (heading == null) {
