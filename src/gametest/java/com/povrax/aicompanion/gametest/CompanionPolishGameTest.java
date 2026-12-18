@@ -147,7 +147,7 @@ public class CompanionPolishGameTest {
 			companion.setDeltaMovement(0.30D, 0.0D, 0.0D);
 			// Round-2 spec item 4 gates the hop on a stable body yaw: the
 			// launch direction here is +X, so face it before asking.
-			companion.setRot(-90.0F, 0.0F);
+			companion.setYRot(-90.0F);
 			if (!CompanionLocomotion.tryBhop(companion, 0.42D)) {
 				if (attempt[0] < 8) {
 					helper.runAfterDelay(5, launch[0]);
@@ -753,14 +753,14 @@ public class CompanionPolishGameTest {
 			}
 			// Body swung 90 degrees away from the travel direction.
 			companion.setDeltaMovement(0.30D, 0.0D, 0.0D);
-			companion.setRot(0.0F, 0.0F);
+			companion.setYRot(0.0F);
 			helper.assertFalse(CompanionLocomotion.tryBhop(companion, 0.42D),
 					Component.literal("a hop launched mid-turn must be refused"));
 			helper.assertTrue(companion.onGround(),
 					Component.literal("the refused hop must leave the companion grounded"));
 			// Body lined up with the travel direction.
 			companion.setDeltaMovement(0.30D, 0.0D, 0.0D);
-			companion.setRot(-90.0F, 0.0F);
+			companion.setYRot(-90.0F);
 			helper.assertTrue(CompanionLocomotion.tryBhop(companion, 0.42D),
 					Component.literal("a hop with a stable body yaw must launch"));
 			helper.succeed();
