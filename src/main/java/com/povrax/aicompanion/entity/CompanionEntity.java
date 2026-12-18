@@ -1332,7 +1332,11 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		for (ThrownTrident trident : this.level().getEntitiesOfClass(ThrownTrident.class, box,
 				candidate -> candidate.isAlive() && candidate.getOwner() == this)) {
 			boolean returning = trident.isNoPhysics();
-			boolean landed = trident.isInGround();
+			// AbstractArrow#isInGround is protected (the decompiler lifts it
+			// to public, the real jar does not) — a settled trident is one
+			// that has stopped moving: in the ground, on the floor, or
+			// embedded in a wall.
+			boolean landed = trident.getDeltaMovement().lengthSqr() < 1.0E-4D;
 			if (!returning && !(landed && !this.isCombatEngaged())) {
 				continue;
 			}
