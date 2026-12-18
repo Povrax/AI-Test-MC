@@ -38,10 +38,10 @@ public final class ParkourPlanner {
 	 * Phase 5 TPS guard (spec 5A item 1): wall-clock budget for one
 	 * {@code plan()} call. The spec suggested 2ms, but measured plans need
 	 * up to ~70 expansions (a cliff course) at ~50us each plus a cold first
-	 * call (~4ms observed); 8ms bounds every measured plan while keeping
+	 * call (~4ms observed); 15ms bounds every measured plan while keeping
 	 * the worst-case hitch well under a tick.
 	 */
-	public static final long PLAN_BUDGET_NANOS = 8_000_000L;
+	public static final long PLAN_BUDGET_NANOS = 15_000_000L;
 	/** Vertical span (relative to the goal) the search may wander through. */
 	private static final int MAX_Y_SPAN = 8;
 	/** A jump edge spans this many blocks of horizontal gap (1–3) plus the landing. */

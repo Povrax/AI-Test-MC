@@ -216,14 +216,15 @@ public class CompanionPolishGameTest {
 		// ever runs. From y=4 it is still inbound at t25.
 		AbstractArrow[] volley = new AbstractArrow[1];
 		helper.runAfterDelay(15, () -> {
-			// Spawn AND launch together, at head height and close enough
-			// that the shot is inside the 10-tick urgent window the
-			// moment it is fired: an arrow parked at tick 0 has already
-			// stuck into the floor by the time the shot is taken, and one
-			// launched from far above scores its impact off the whole
-			// seven-block vertical gap and never reads as urgent.
-			volley[0] = helper.spawn(EntityTypes.ARROW, new BlockPos(3, 2, 4));
-			volley[0].shoot(-1.0D, 0.15D, 0.0D, 0.35F, 0.0F);
+			// Spawn AND launch together at chest height, on a shallow arc
+			// aimed straight into the companion's torso. A volley loosed
+			// from y=2 (or from above the structure) flies over the top
+			// of dangerZone — getBoundingBox().inflate(0.6) — so
+			// nearestIncomingArrowWithin() never sees it, and one parked
+			// at tick 0 has already stuck into the floor by the time the
+			// shot is taken.
+			volley[0] = helper.spawn(EntityTypes.ARROW, new BlockPos(4, 1, 4));
+			volley[0].shoot(-1.0D, 0.04D, 0.0D, 0.35F, 0.0F);
 		});
 
 		helper.runAfterDelay(20, () -> {

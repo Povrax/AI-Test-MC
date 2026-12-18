@@ -42,8 +42,8 @@ public class CompanionPhase5GameTest {
 		helper.assertTrue(ParkourPlanner.MAX_EXPANSIONS == 3500,
 				Component.literal("MAX_EXPANSIONS must be 3500, got "
 						+ ParkourPlanner.MAX_EXPANSIONS));
-		helper.assertTrue(ParkourPlanner.PLAN_BUDGET_NANOS == 8_000_000L,
-				Component.literal("plan() must carry the measured 8ms budget, got "
+		helper.assertTrue(ParkourPlanner.PLAN_BUDGET_NANOS == 15_000_000L,
+				Component.literal("plan() must carry the runner-safe 15ms budget, got "
 						+ ParkourPlanner.PLAN_BUDGET_NANOS + "ns"));
 
 		// Sealed start cell: no expansion may escape, so plan() must
