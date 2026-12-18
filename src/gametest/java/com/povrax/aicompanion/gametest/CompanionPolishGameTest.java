@@ -210,12 +210,13 @@ public class CompanionPolishGameTest {
 		// still in the air — and inside the 10-tick urgent window — for
 		// the whole assertion period.
 		AbstractArrow arrow = helper.spawn(EntityTypes.ARROW, new BlockPos(6, 2, 4));
-		// Neutralise arrow gravity: a real shot arcs, but over thirty
-		// ticks a flat spawn drops through the floor and is no longer
-		// "incoming" by the time the shield pass looks.
-		arrow.setDeltaMovement(-0.15D, 0.045D, 0.0D);
+		// shoot() launches the projectile properly (a bare setDeltaMovement
+		// leaves the arrow to drop onto the floor and stick), and the
+		// upward aim cancels arrow gravity so it is still inbound when the
+		// shield pass looks at it.
+		arrow.shoot(-1.0D, 0.15D, 0.0D, 0.35F, 0.0F);
 
-		helper.runAfterDelay(30, () -> {
+		helper.runAfterDelay(20, () -> {
 			String tail = companion.getDebugTracker().tailText(400);
 			int arrowsNearby = helper.getLevel().getEntitiesOfClass(AbstractArrow.class,
 					companion.getBoundingBox().inflate(16.0)).size();
