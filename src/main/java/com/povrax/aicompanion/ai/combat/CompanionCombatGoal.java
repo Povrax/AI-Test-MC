@@ -1243,7 +1243,10 @@ public class CompanionCombatGoal extends Goal {
 						(int) Math.round(escapeDir.x * range), 0, (int) Math.round(escapeDir.z * range));
 					if (this.companion.getNavigation().moveTo(destination.getX(), destination.getY(), destination.getZ(), FLEE_SPEED)) {
 					reached = true;
-					this.fleeDestinationDistance = range;
+					// Gate on the INTENDED escape distance (ranges[0]): the
+					// shorter fallbacks only exist because the far destination
+					// would not path, and they must not silence the retreat hop.
+					this.fleeDestinationDistance = ranges[0];
 					if (tick - this.lastModeRecordTick >= MODE_RECORD_INTERVAL) {
 						this.lastModeRecordTick = tick;
 						tracker.record(tick, "flee", "escape vector -> " + destination.toShortString());
