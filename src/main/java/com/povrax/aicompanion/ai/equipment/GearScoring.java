@@ -200,7 +200,7 @@ public final class GearScoring {
 		double score = 0.0;
 		for (var holder : enchantments.keySet()) {
 			String id = holder.unwrapKey()
-					.map(key -> key.location().getPath())
+					.map(key -> key.identifier().getPath())
 					.orElse("");
 			Double weight = ENCHANT_WEIGHTS.get(id);
 			if (weight != null) {
@@ -216,7 +216,7 @@ public final class GearScoring {
 				DataComponents.ENCHANTMENTS, ItemEnchantments.EMPTY);
 		for (var holder : enchantments.keySet()) {
 			String id = holder.unwrapKey()
-					.map(key -> key.location().getPath())
+					.map(key -> key.identifier().getPath())
 					.orElse("");
 			if (id.equals(enchantId)) {
 				return enchantments.getLevel(holder);

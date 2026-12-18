@@ -31,6 +31,7 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
+import net.minecraft.world.entity.projectile.throwableitemprojectile.AbstractThrownPotion;
 import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownSplashPotion;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
@@ -41,13 +42,15 @@ import net.minecraft.world.item.TridentItem;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.ShieldItem;
+import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrownLingeringPotion;
 import net.minecraft.world.item.alchemy.PotionContents;
-import net.minecraft.world.item.alchemy.Potions;
 import net.minecraft.world.food.FoodProperties;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.pathfinder.Node;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 /**
@@ -105,6 +108,26 @@ public class CompanionCombatGoal extends Goal {
 	 * hold 6.0 blocks until the swell drops back to zero.
 	 */
 	public static final double CREEPER_FLEE_DISTANCE = 6.0;
+	/** Vanilla thrown-potion gravity, blocks/tick^2 (spec 6 item 4). */
+	private static final double POTION_GRAVITY = 0.05D;
+	/** Horizontal launch speed of a mortar throw, blocks/tick (spec 6 item 4). */
+	private static final double POTION_THROW_SPEED = 0.9D;
+	/** A 4-block splash must never reach the thrower — stay this far out (spec 6 item 4). */
+	private static final double OFFENSIVE_POTION_MIN_DISTANCE = 6.0D;
+	/** Ticks between offensive mortar throws (spec 6 item 4). */
+	private static final int OFFENSIVE_POTION_COOLDOWN = 100;
+	/**
+	 * Strategic self-buff priority (spec 6 item 4): Strength first, then
+	 * Speed, Jump Boost, Resistance, Turtle Master, Fire Resistance.
+	 */
+	private static final String[] BUFF_POTION_PRIORITY = {
+			"strength", "swiftness", "speed", "leaping", "jump_boost",
+			"resistance", "turtle_master", "fire_resistance"
+	};
+	/** Full-draw crossbow arrow velocity (CrossbowItem#ARROW_POWER). */
+	private static final float CROSSBOW_ARROW_POWER = 3.15F;
+	/** Ticks the companion slides sideways before it gives up on a shot (spec 6 item 3). */
+	private static final int LINE_OF_FIRE_GIVE_UP_TICKS = 60;
 	/** Cluster radius for the strike knockback sweep (spec item 9). */
 	public static final double CLUSTER_RADIUS = 2.8;
 	private static final int STRAFE_FLIP_INTERVAL = 40;
@@ -148,6 +171,18 @@ public class CompanionCombatGoal extends Goal {
 	private boolean bhopCharge = false;
 	/** One proactive golden-apple attempt per fight (spec 5B item 9). */
 	private boolean gappleAttempted = false;
+	/** Ticks spent sliding for a clear line of fire (spec 6 item 3). */
+	private int lineOfFireBlockedTicks = 0;
+	/** Which side of the target the reposition slide hugs (spec 6 item 3). */
+	private int lineOfFireSide = 1;
+	/** Ticks until the next offensive potion throw is allowed (spec 6 item 4). */
+	private int potionThrowCooldown = 0;
+	/** True once the engagement's pre-fight buff potion has been drunk (spec 6 item 4). */
+	private boolean buffAttempted = false;
+	/** True once the fire-resistance drink has succeeded for this fight (spec 6 item 4). */
+	private boolean fireResistanceAttempted = false;
+	/** Throttle for the potion inventory scan (spec 6 item 4). */
+	private int potionScanCooldown = 0;
 
 	public CompanionCombatGoal(CompanionEntity companion) {
 		this.companion = companion;
@@ -207,6 +242,12 @@ public class CompanionCombatGoal extends Goal {
 		this.arrowHoldUntil = -1000;
 		this.bowDrawStartTick = -1;
 		this.gappleAttempted = false;
+		this.lineOfFireBlockedTicks = 0;
+		this.lineOfFireSide = 1;
+		this.potionThrowCooldown = 0;
+		this.buffAttempted = false;
+		this.fireResistanceAttempted = false;
+		this.potionScanCooldown = 0;
 		// Once-per-engagement aggressive sprint + jump charge (spec 5B item 8).
 		this.bhopCharge = CombatTactics.rollBhopCharge(this.companion.getRandom());
 		// lastLavaDropTick deliberately NOT reset: combat restarts every
@@ -366,6 +407,27 @@ public class CompanionCombatGoal extends Goal {
 			this.gappleAttempted = true;
 		}
 
+		// Phase 6 (spec 6 item 4): strategic self-buffs. One drink per
+		// engagement in priority order (Strength > Speed > Jump Boost >
+		// Resistance > Turtle Master > Fire Resistance), scanned every
+		// 10 ticks so the 33-slot walk never runs hot.
+		if ((!this.buffAttempted || !this.fireResistanceAttempted)
+				&& !this.companion.isConsuming() && this.potionScanCooldown-- <= 0) {
+			this.potionScanCooldown = 10;
+			if (!this.buffAttempted) {
+				this.buffAttempted = this.tryDrinkPotion(BUFF_POTION_PRIORITY,
+						tracker, tick, "pre-fight buff");
+			}
+			// Fire resistance while burning or standing in the lava buffer.
+			if (!this.fireResistanceAttempted
+					&& (this.companion.isOnFire()
+						|| HazardScanner.isWithinHazardBuffer(this.companion.level(),
+							this.companion.blockPosition(), 1.5D))) {
+				this.fireResistanceAttempted = this.tryDrinkPotion(
+						new String[] {"fire_resistance"}, tracker, tick, "lava cover");
+			}
+		}
+
 		// --- Self-preservation: low HP, or a creep whose fuse is burning. ---
 		Creeper creeper = this.nearestCreeper(CREEPER_SCAN_RANGE);
 		// Creeper fuse cycle (spec item 5, swell-only contract): flee ONLY
@@ -393,6 +455,20 @@ public class CompanionCombatGoal extends Goal {
 			if (this.fleeTicks == 0) {
 				this.fleeFromCreeper = false;
 			}
+		}
+
+		// --- Offensive potion mortar (Phase 6 spec 6 item 4): a precise
+		// gravity-0.05 arc onto a distant target, never closer than
+		// 6 blocks so the splash cannot catch the companion itself. ---
+		if (this.potionThrowCooldown > 0) {
+			this.potionThrowCooldown--;
+		}
+		if (this.fleeTicks <= 0 && !this.healingRetreat
+				&& this.potionThrowCooldown <= 0
+				&& distance >= OFFENSIVE_POTION_MIN_DISTANCE
+				&& this.throwOffensivePotion(target, tracker, tick)) {
+			this.companion.getLookControl().setLookAt(target, 30.0F, 30.0F);
+			return true;
 		}
 
 		// --- Ranged bow engagement (spec 5B item 7): bow + arrows equipped
@@ -850,11 +926,13 @@ public class CompanionCombatGoal extends Goal {
 	 * lowers it so the companion can counter-attack.
 	 */
 	private void updateShield() {
-		// Consumptions and bow draws own both hands (spec 5B items 7 + 9):
-		// never interrupt a 32-tick eat or a 20-tick bow draw.
-		if (this.companion.isConsuming()
-				|| (this.companion.isUsingItem()
-						&& this.companion.getUseItem().getItem() instanceof BowItem)) {
+		// Consumations and ranged draws own both hands (spec 5B items 7 + 9
+		// + Phase 6 spec 6 item 3): never interrupt a 32-tick eat, a
+		// 20-tick bow draw or a crossbow charge.
+		if (this.companion.isConsuming()) {
+			return;
+		}
+		if (this.companion.isUsingItem() && this.isRangedWeapon(this.companion.getUseItem())) {
 			return;
 		}
 		InteractionHand hand = this.shieldHand();
@@ -1093,8 +1171,144 @@ public class CompanionCombatGoal extends Goal {
 
 	/** True when the stack carries a Potion of Healing contents. */
 	private static boolean isHealingPotion(ItemStack stack) {
-		PotionContents contents = stack.get(DataComponents.POTION_CONTENTS);
-		return contents != null && contents.is(Potions.HEALING);
+		// Phase 6 (spec 6 item 4): Healing AND Regeneration, including the
+		// long / strong variants that a plain Holder comparison misses.
+		String id = potionId(stack);
+		return id.contains("healing") || id.contains("regeneration");
+	}
+
+	/**
+	 * Registry id path of the potion inside the stack (e.g.
+	 * {@code strong_harming}), or {@code ""} when it holds no potion.
+	 * Using the id path keeps every long/strong variant classified with
+	 * the base effect (spec 6 item 4).
+	 */
+	private static String potionId(ItemStack stack) {
+		PotionContents contents = stack.getOrDefault(
+				DataComponents.POTION_CONTENTS, PotionContents.EMPTY);
+		return contents.potion()
+				.map(holder -> holder.unwrapKey()
+						.map(key -> key.identifier().getPath())
+						.orElse(""))
+				.orElse("");
+	}
+
+	/** True for Harming / Poison / Slowness / Weakness splash or lingering potions. */
+	private static boolean isOffensivePotion(ItemStack stack) {
+		String id = potionId(stack);
+		return id.contains("harming") || id.contains("poison")
+				|| id.contains("slowness") || id.contains("weakness");
+	}
+
+	/**
+	 * Exact ballistic launch vector for the potion mortar (spec 6 item 4).
+	 *
+	 * <p>The thrown potion carries the vanilla {@code 0.05 blocks/tick^2}
+	 * gravity, so for a horizontal distance {@code d}, height difference
+	 * {@code h} and a chosen flight time {@code t = d / speed}:
+	 * {@code vy = (h + 0.5 * g * t^2) / t}. Returns {@code null} when the
+	 * target sits directly underneath (no horizontal direction to build).
+	 */
+	private static Vec3 ballisticVelocity(Vec3 from, Vec3 to, double horizontalSpeed) {
+		double dx = to.x - from.x;
+		double dz = to.z - from.z;
+		double horizontal = Math.sqrt(dx * dx + dz * dz);
+		if (horizontal < 1.0E-3D || horizontalSpeed <= 0.0D) {
+			return null;
+		}
+		double flightTicks = horizontal / horizontalSpeed;
+		double dy = to.y - from.y;
+		double vy = (dy + 0.5D * POTION_GRAVITY * flightTicks * flightTicks) / flightTicks;
+		return new Vec3(dx / flightTicks, vy, dz / flightTicks);
+	}
+
+	/**
+	 * Offensive mortar throw (spec 6 item 4): finds a Harming / Poison /
+	 * Slowness / Weakness splash or lingering potion, solves the arc and
+	 * lobs it at the target's feet. The throw only happens from
+	 * {@value #OFFENSIVE_POTION_MIN_DISTANCE} blocks or more, so the
+	 * 4-block splash can never catch the companion itself.
+	 */
+	private boolean throwOffensivePotion(LivingEntity target,
+			CompanionDebugTracker tracker, int tick) {
+		double distance = this.companion.distanceTo(target);
+		if (distance < OFFENSIVE_POTION_MIN_DISTANCE) {
+			return false;
+		}
+		SimpleContainer inventory = this.companion.getInventory();
+		int slot = -1;
+		boolean lingering = false;
+		for (int i = 0; i < inventory.getContainerSize(); i++) {
+			ItemStack stack = inventory.getItem(i);
+			if (stack.isEmpty() || !isOffensivePotion(stack)) {
+				continue;
+			}
+			if (stack.is(Items.SPLASH_POTION)) {
+				slot = i;
+				lingering = false;
+				break;
+			}
+			if (stack.is(Items.LINGERING_POTION)) {
+				slot = i;
+				lingering = true;
+				break;
+			}
+		}
+		if (slot < 0) {
+			return false;
+		}
+		ItemStack stack = inventory.getItem(slot);
+		Vec3 from = this.companion.getEyePosition();
+		// Aim at the feet: the splash centred on the target's ground point.
+		Vec3 to = new Vec3(target.getX(), target.getY() + 0.1D, target.getZ());
+		Vec3 velocity = ballisticVelocity(from, to, POTION_THROW_SPEED);
+		if (velocity == null) {
+			return false;
+		}
+		Level level = this.companion.level();
+		String id = potionId(stack);
+		AbstractThrownPotion thrown = lingering
+				? new ThrownLingeringPotion(level, this.companion, stack.copyWithCount(1))
+				: new ThrownSplashPotion(level, this.companion, stack.copyWithCount(1));
+		thrown.setPos(from.x, from.y, from.z);
+		// Precision arc (spec 6 item 4): zero inaccuracy, exact solve.
+		thrown.shoot(velocity.x, velocity.y, velocity.z, (float) velocity.length(), 0.0F);
+		level.addFreshEntity(thrown);
+		level.playSound(null, from.x, from.y, from.z,
+				SoundEvents.SPLASH_POTION_THROW, SoundSource.PLAYERS, 1.0F, 1.0F);
+		stack.shrink(1);
+		this.potionThrowCooldown = OFFENSIVE_POTION_COOLDOWN;
+		tracker.record(tick, "potion",
+				"mortar " + (lingering ? "lingering " : "splash ") + id
+						+ " at " + (Math.round(distance * 10.0) / 10.0) + " blocks (g=0.05)");
+		return true;
+	}
+
+	/**
+	 * Drinks the first available potion of {@code potionIds} (checked in
+	 * priority order) through the genuine 32-tick consumable pipeline
+	 * (spec 6 item 4).
+	 */
+	private boolean tryDrinkPotion(String[] potionIds, CompanionDebugTracker tracker,
+			int tick, String reason) {
+		SimpleContainer inventory = this.companion.getInventory();
+		for (String want : potionIds) {
+			for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+				ItemStack stack = inventory.getItem(slot);
+				if (stack.isEmpty() || !stack.is(Items.POTION)) {
+					continue;
+				}
+				String id = potionId(stack);
+				if (!id.contains(want)) {
+					continue;
+				}
+				if (this.companion.beginConsume(slot)) {
+					tracker.record(tick, "potion", reason + " — drinking " + id);
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	// ------------------------------------------------------------------
@@ -1171,10 +1385,17 @@ public class CompanionCombatGoal extends Goal {
 	// ------------------------------------------------------------------
 
 	/**
-	 * Runs one ranged tick. Returns true when the bow mode owns the tick:
-	 * bow + arrows equipped, no hostile inside the 6.0-block breach, and
-	 * the companion holds the 10-16 block perimeter while drawing (20
-	 * ticks) and firing a lead-compensated arrow.
+	 * Runs one ranged tick. Returns true when the ranged stance owns the
+	 * tick: a bow or crossbow plus arrows is equipped, no hostile sits
+	 * inside the 6.0-block breach and the target has at least one clear
+	 * hitbox line — then the companion holds the 10-16 block perimeter
+	 * while drawing (20-tick bow draw, vanilla crossbow charge) and fires.
+	 *
+	 * <p>Phase 6 (spec 6 item 3): before drawing or firing, three
+	 * hitbox points of the target (eyes / chest / knees) are raycast
+	 * against blocks. When every point is obstructed the companion
+	 * slides sideways for a clear shot and finally swaps to melee
+	 * instead of shooting into a wall.
 	 */
 	private boolean tickRanged(LivingEntity target, double distance, double healthRatio,
 			CompanionDebugTracker tracker, int tick) {
@@ -1184,17 +1405,23 @@ public class CompanionCombatGoal extends Goal {
 		// A hostile inside 6.0 blocks cancels the ranged stance: swap to
 		// the best melee weapon and re-enter the normal mode machine.
 		if (this.nearestHostileWithin(CombatTactics.BOW_MELEE_BREACH) != null) {
-			if (this.companion.getMainHandItem().getItem() instanceof BowItem) {
+			if (this.isRangedWeapon(this.companion.getMainHandItem())) {
 				this.equipBestMelee(tracker, tick, "hostile breached 6.0 — best melee equipped");
 			}
 			return false;
 		}
-		if (!this.ensureBowEquipped(tracker, tick)) {
+		if (!this.ensureRangedEquipped(tracker, tick)) {
 			return false;
 		}
-		// Drop a raised shield so the bow can be drawn.
+		// Line-of-fire gate (spec 6 item 3): never draw into a wall.
+		if (!this.hasLineOfFire(target)) {
+			return this.tickRepositionForLineOfFire(target, tracker, tick);
+		}
+		this.lineOfFireBlockedTicks = 0;
+		// Drop a raised shield so the weapon can be drawn. A running
+		// crossbow charge or bow draw is left alone.
 		if (this.companion.isUsingItem()
-				&& !(this.companion.getUseItem().getItem() instanceof BowItem)) {
+				&& this.companion.getUseItem().getItem() instanceof ShieldItem) {
 			this.companion.stopUsingItem();
 		}
 		tracker.setPhase("combat/bow", target.getX(), target.getY(), target.getZ());
@@ -1218,8 +1445,13 @@ public class CompanionCombatGoal extends Goal {
 			CompanionSpeeds.setSprinting(this.companion, false);
 			this.companion.getNavigation().stop();
 		}
-		// Draw for the full 20 ticks, then fire the real arrow.
-		if (!(this.companion.getMainHandItem().getItem() instanceof BowItem)) {
+		ItemStack held = this.companion.getMainHandItem();
+		if (held.getItem() instanceof CrossbowItem crossbow) {
+			this.tickCrossbow(crossbow, target, tracker, tick);
+			return true;
+		}
+		// Bow: draw for the full 20 ticks, then fire the real arrow.
+		if (!(held.getItem() instanceof BowItem)) {
 			return true;
 		}
 		if (!this.companion.isUsingItem()) {
@@ -1229,6 +1461,14 @@ public class CompanionCombatGoal extends Goal {
 					"drawing bow at " + (Math.round(distance * 10.0) / 10.0) + " blocks");
 		} else if (this.companion.getUseItem().getItem() instanceof BowItem
 				&& tick - this.bowDrawStartTick >= BowItem.MAX_DRAW_DURATION) {
+			// Re-check the line right before the release (spec 6 item 3):
+			// the target may have stepped behind cover during the draw.
+			if (!this.hasLineOfFire(target)) {
+				this.companion.stopUsingItem();
+				this.bowDrawStartTick = -1;
+				tracker.record(tick, "bow", "target ducked behind cover — draw cancelled");
+				return true;
+			}
 			this.fireArrowAt(target, tracker, tick);
 			this.companion.stopUsingItem();
 			this.bowDrawStartTick = -1;
@@ -1236,26 +1476,150 @@ public class CompanionCombatGoal extends Goal {
 		return true;
 	}
 
-	/** Swaps a bow from the inventory into the main hand when available. */
-	private boolean ensureBowEquipped(CompanionDebugTracker tracker, int tick) {
-		if (this.companion.getMainHandItem().getItem() instanceof BowItem) {
-			return this.hasArrows();
+	/**
+	 * Crossbow tick (spec 6 item 3): a genuine vanilla charge —
+	 * {@code startUsingItem} drives the pull animation and the item's
+	 * {@code onUseTick} loads the arrow into the item's
+	 * {@code ChargedProjectiles} component at the charge duration
+	 * (Quick Charge shortens it). Only a fully charged crossbow fires,
+	 * through the vanilla {@code performShooting} pipeline.
+	 */
+	private void tickCrossbow(CrossbowItem crossbow, LivingEntity target,
+			CompanionDebugTracker tracker, int tick) {
+		ItemStack held = this.companion.getMainHandItem();
+		if (CrossbowItem.isCharged(held)) {
+			// Vanilla release: ARROW_POWER 3.15, uncertainty 1.0, with the
+			// target as the aim override (CrossbowItem#releaseUsing).
+			crossbow.performShooting(this.companion.level(), this.companion,
+					InteractionHand.MAIN_HAND, held, CROSSBOW_ARROW_POWER, 1.0F, target);
+			this.companion.stopUsingItem();
+			this.bowDrawStartTick = -1;
+			tracker.record(tick, "crossbow",
+					"charged shot released at " + target.getName().getString());
+			return;
+		}
+		if (!this.companion.isUsingItem()) {
+			this.companion.startUsingItem(InteractionHand.MAIN_HAND);
+			this.bowDrawStartTick = tick;
+			tracker.record(tick, "crossbow",
+					"charging (" + CrossbowItem.getChargeDuration(held, this.companion)
+							+ " ticks with Quick Charge)");
+		}
+	}
+
+	/** True for a bow or a crossbow (spec 6 item 3). */
+	private boolean isRangedWeapon(ItemStack stack) {
+		return stack.getItem() instanceof BowItem || stack.getItem() instanceof CrossbowItem;
+	}
+
+	/**
+	 * Multi-point hitbox line of fire (spec 6 item 3): the eyes, chest
+	 * and knees of the target are each raycast from the companion's eye.
+	 * Returns true when at least one of those points is free of blocks —
+	 * that is the shot worth taking.
+	 */
+	private boolean hasLineOfFire(LivingEntity target) {
+		Vec3 eye = this.companion.getEyePosition();
+		double height = target.getBbHeight();
+		Vec3[] points = {
+				new Vec3(target.getX(), target.getY() + height * 0.9, target.getZ()),
+				new Vec3(target.getX(), target.getY() + height * 0.55, target.getZ()),
+				new Vec3(target.getX(), target.getY() + height * 0.2, target.getZ()),
+		};
+		Level level = this.companion.level();
+		for (Vec3 point : points) {
+			ClipContext context = new ClipContext(eye, point,
+					ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, this.companion);
+			if (level.clip(context).getType() == HitResult.Type.MISS) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Reposition pass while every hitbox point is obstructed (spec 6
+	 * item 3): slide perpendicular to the target for a few seconds to
+	 * find a gap, then give up and equip melee — never fire into the
+	 * wall.
+	 */
+	private boolean tickRepositionForLineOfFire(LivingEntity target,
+			CompanionDebugTracker tracker, int tick) {
+		this.lineOfFireBlockedTicks++;
+		tracker.setPhase("combat/reevaluate", target.getX(), target.getY(), target.getZ());
+		tracker.setSpeedMode("walk");
+		CompanionSpeeds.setSprinting(this.companion, false);
+		Vec3 toTarget = target.position().subtract(this.companion.position())
+				.multiply(1.0, 0.0, 1.0);
+		if (toTarget.lengthSqr() < 1.0E-4) {
+			toTarget = new Vec3(0.0, 0.0, 1.0);
+		}
+		Vec3 side = new Vec3(-toTarget.z, 0.0, toTarget.x).normalize()
+				.scale(this.lineOfFireSide);
+		if (tick % 40 == 0) {
+			this.lineOfFireSide = -this.lineOfFireSide;
+		}
+		BlockPos destination = this.companion.blockPosition().offset(
+				(int) Math.round(side.x * 4.0), 0, (int) Math.round(side.z * 4.0));
+		this.companion.getNavigation().moveTo(destination.getX(), destination.getY(),
+				destination.getZ(), RING_SPEED);
+		this.companion.getLookControl().setLookAt(target.getX(),
+				target.getY() + target.getBbHeight() * 0.55, target.getZ(), 30.0F, 30.0F);
+		if (this.lineOfFireBlockedTicks >= LINE_OF_FIRE_GIVE_UP_TICKS) {
+			this.lineOfFireBlockedTicks = 0;
+			this.equipBestMelee(tracker, tick, "line of fire blocked — melee equipped");
+			return false;
+		}
+		if (this.lineOfFireBlockedTicks == 1 || this.lineOfFireBlockedTicks % 20 == 0) {
+			tracker.record(tick, "bow",
+					"all hitbox points obstructed — repositioning ("
+							+ this.lineOfFireBlockedTicks + "/" + LINE_OF_FIRE_GIVE_UP_TICKS + ")");
+		}
+		return true;
+	}
+
+	/**
+	 * Swaps a bow (preferred) or a crossbow from the inventory into the
+	 * main hand when arrows are available; without arrows the ranged
+	 * weapon is parked and melee takes over.
+	 */
+	private boolean ensureRangedEquipped(CompanionDebugTracker tracker, int tick) {
+		ItemStack main = this.companion.getMainHandItem();
+		if (this.isRangedWeapon(main)) {
+			if (this.hasArrows()) {
+				return true;
+			}
+			this.equipBestMelee(tracker, tick, "no arrows — melee equipped");
+			return false;
 		}
 		SimpleContainer inventory = this.companion.getInventory();
-		int bowSlot = -1;
+		int rangedSlot = -1;
 		for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
 			if (inventory.getItem(slot).getItem() instanceof BowItem) {
-				bowSlot = slot;
+				rangedSlot = slot;
 				break;
 			}
 		}
-		if (bowSlot < 0 || !this.hasArrows()) {
+		if (rangedSlot < 0) {
+			for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
+				if (inventory.getItem(slot).getItem() instanceof CrossbowItem) {
+					rangedSlot = slot;
+					break;
+				}
+			}
+		}
+		if (rangedSlot < 0) {
 			return false;
 		}
-		ItemStack main = inventory.getItem(CompanionEntity.SLOT_MAINHAND);
-		inventory.setItem(CompanionEntity.SLOT_MAINHAND, inventory.getItem(bowSlot));
-		inventory.setItem(bowSlot, main);
-		tracker.record(tick, "bow", "bow equipped — ranged stance");
+		if (!this.hasArrows()) {
+			return false;
+		}
+		ItemStack parked = inventory.getItem(rangedSlot);
+		inventory.setItem(CompanionEntity.SLOT_MAINHAND, parked);
+		inventory.setItem(rangedSlot, main);
+		tracker.record(tick, "bow", parked.getItem() instanceof CrossbowItem
+				? "crossbow equipped — ranged stance"
+				: "bow equipped — ranged stance");
 		return true;
 	}
 
