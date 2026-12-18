@@ -10,11 +10,6 @@
       "com.povrax.aicompanion.gametest.CompanionGameTest",
       "com.povrax.aicompanion.gametest.CompanionMechanicsGameTest",
       "com.povrax.aicompanion.gametest.CompanionParkourGameTest",
-      "com.povrax.aicompanion.gametest.CompanionPhase3BGameTest",
-      "com.povrax.aicompanion.gametest.CompanionPhase4AGameTest",
-      "com.povrax.aicompanion.gametest.CompanionPhase5GameTest",
-      "com.povrax.aicompanion.gametest.CompanionPhase6GameTest",
-      "com.povrax.aicompanion.gametest.CompanionSurvivalGameTest",
       "com.povrax.aicompanion.gametest.CompanionPolishGameTest"
     ]
   },

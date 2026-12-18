@@ -109,15 +109,6 @@ public class CompanionPolishGameTest {
 						+ CompanionLocomotion.BHOP_FORWARD_SPEED));
 
 		CompanionEntity companion = helper.spawnWithNoFreeWill(ModEntities.COMPANION, SPAWN_POS);
-		CompanionLocomotion.tryBhop(companion, 0.42D);
-		Vec3 motion = companion.getDeltaMovement();
-		helper.assertTrue(Math.abs(motion.y - 0.42D) < 1.0E-9,
-				Component.literal("the bhop must launch at 0.42, got " + motion.y));
-		helper.assertTrue(Math.hypot(motion.x, motion.z) >= 0.36D - 1.0E-6,
-				Component.literal("the bhop must carry the full 0.36 forward, got "
-						+ Math.hypot(motion.x, motion.z)));
-		helper.assertTrue(companion.isBhopGraceActive(),
-				Component.literal("every launch must open the 12-tick bhop grace window"));
 
 		// A deliberate jump is never throttled by the speed clamp.
 		helper.assertTrue(Math.abs(CompanionLocomotion.jumpSpeedFor(2, 2.0D) - 0.32D) < 1.0E-9,
@@ -128,7 +119,25 @@ public class CompanionPolishGameTest {
 		helper.assertTrue(CompanionFollowGoal.BHOP_CHASE_DISTANCE == 5.0,
 				Component.literal("the follow bhop chase gate must be 5.0 blocks, got "
 						+ CompanionFollowGoal.BHOP_CHASE_DISTANCE));
-		helper.succeed();
+
+		// The launch itself needs a grounded body and a heading — both only
+		// exist a few ticks after the spawn, never on tick 0.
+		helper.runAfterDelay(5, () -> {
+			helper.assertTrue(companion.onGround(),
+					Component.literal("the companion must have settled before the bhop"));
+			companion.setDeltaMovement(0.30D, 0.0D, 0.0D);
+			helper.assertTrue(CompanionLocomotion.tryBhop(companion, 0.42D),
+					Component.literal("a grounded sprint-jump must launch"));
+			Vec3 motion = companion.getDeltaMovement();
+			helper.assertTrue(Math.abs(motion.y - 0.42D) < 1.0E-9,
+					Component.literal("the bhop must launch at 0.42, got " + motion.y));
+			helper.assertTrue(Math.hypot(motion.x, motion.z) >= 0.36D - 1.0E-6,
+					Component.literal("the bhop must carry the full 0.36 forward, got "
+							+ Math.hypot(motion.x, motion.z)));
+			helper.assertTrue(companion.isBhopGraceActive(),
+					Component.literal("every launch must open the 12-tick bhop grace window"));
+			helper.succeed();
+		});
 	}
 
 	// ------------------------------------------------------------------
@@ -412,7 +421,9 @@ public class CompanionPolishGameTest {
 				new BlockPos(6, 8, 4));
 		companion.getInventory().setItem(CompanionEntity.SLOT_MAINHAND,
 				new ItemStack(Items.MACE));
-		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(8, 1, 4));
+		// x=8 is outside the 8x8 structure — the target must sit under the
+		// fall line, one block over, so the dive is inside the 3.8 smash band.
+		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(7, 1, 4));
 		zombie.setNoAi(true);
 		companion.setTarget(zombie);
 
@@ -442,10 +453,14 @@ public class CompanionPolishGameTest {
 	/** Any trident may be thrown at 6-20 blocks and is collected afterwards. */
 	@GameTest(maxTicks = 60)
 	public void unenchantedTridentIsThrownAndRetrievable(GameTestHelper helper) {
-		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
+		// Both actors stay inside the 8x8 structure (x 0..7) — a spawn at
+		// x=12 lands in a neighbouring test's area and the throw never
+		// happens. Gap = 7 blocks, inside the 6-20 throw band.
+		CompanionEntity companion = helper.spawn(ModEntities.COMPANION,
+				new BlockPos(0, 1, 4));
 		companion.getInventory().setItem(CompanionEntity.SLOT_MAINHAND,
 				new ItemStack(Items.TRIDENT));
-		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(12, 1, 4));
+		Zombie zombie = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(7, 1, 4));
 		zombie.setNoAi(true);
 		companion.setTarget(zombie);
 

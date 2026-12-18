@@ -218,6 +218,15 @@ public class CompanionCombatGoal extends Goal {
 	private int arrowHoldUntil = -1000;
 	/** Bow draw start tick, -1 when not drawing (spec 5B item 7). */
 	private int bowDrawStartTick = -1;
+	/**
+	 * Phase 6 polish (spec 1.21.4 item 7a): latched by the crit hop.
+	 * The hop is what CREATES the falling blow, but {@code fallDistance}
+	 * only starts accumulating on the first descending tick — which is
+	 * exactly the tick the strike lands on, so the vanilla
+	 * {@code fallDistance > 0} guard always rejected the very blow the
+	 * hop was thrown for. Latched so the hop's own landing always crits.
+	 */
+	private boolean critHopPending = false;
 	/** Rolling window for the proactive golden-apple eat (spec 1.21.4 item 5). */
 	private int gappleCooldownTicks = 0;
 	/** Ticks spent sliding for a clear line of fire (spec 6 item 3). */
@@ -310,6 +319,7 @@ public class CompanionCombatGoal extends Goal {
 		this.coverAttempts = 0;
 		this.maceSlamCooldown = 0;
 		this.tridentThrowCooldown = 0;
+		this.critHopPending = false;
 		// lastLavaDropTick deliberately NOT reset: combat restarts every
 		// time the target is re-acquired, and a reset would defeat the
 		// 20-tick record throttle.
@@ -793,6 +803,7 @@ public class CompanionCombatGoal extends Goal {
 				Vec3 hopMotion = this.companion.getDeltaMovement();
 				this.companion.setDeltaMovement(hopMotion.x, 0.36D, hopMotion.z);
 				this.companion.syncMotion();
+				this.critHopPending = true;
 				tracker.record(tick, "crit", "crit hop — striking on the fall");
 				return;
 			}
@@ -811,8 +822,10 @@ public class CompanionCombatGoal extends Goal {
 			// Phase 6 (spec 6 item 5): the authentic vanilla critical rule —
 		// airborne AND already accumulating fall distance. A blow thrown on
 		// the way up, or flat on the ground, stays a normal hit.
-		boolean crit = healthRatio > 0.50D && this.companion.getDeltaMovement().y < -0.05D
-				&& this.companion.fallDistance > 0.0F && !this.companion.onGround();
+		boolean crit = healthRatio > 0.50D
+				&& this.companion.getDeltaMovement().y < -0.05D
+				&& !this.companion.onGround()
+				&& (this.companion.fallDistance > 0.0F || this.critHopPending);
 			if (crit) {
 				this.doCritStrike(target, tracker, tick);
 				// Phase 6 polish (spec 1.21.4 item 7a): hit-and-retreat.
@@ -831,6 +844,7 @@ public class CompanionCombatGoal extends Goal {
 				// and the next swing starts from a clean slate.
 				this.companion.resetFallDistance();
 			}
+			this.critHopPending = false;
 			this.attackCooldown = ATTACK_COOLDOWN_TICKS;
 			// Hunger (spec item 9): landing a blow burns exhaustion.
 			this.companion.getFoodData().addExhaustion(0.1F);
@@ -845,6 +859,11 @@ public class CompanionCombatGoal extends Goal {
 				this.kiteAwayFromCrowd(target, tracker, tick);
 			}
 		} else {
+			if (this.companion.onGround()) {
+				// The hop never found its target — drop the latch so a
+				// later ordinary swing cannot borrow the crit.
+				this.critHopPending = false;
+			}
 			this.moveToTarget(target, APPROACH_SPEED);
 		}
 	}
