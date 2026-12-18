@@ -34,6 +34,11 @@ public class CompanionRenderer extends HumanoidMobRenderer<CompanionEntity, Comp
 		addLayer(new HumanoidArmorLayer<>(this,
 				ArmorModelSet.bake(ModelLayers.PLAYER_ARMOR, context.getModelSet(), CompanionModel::new),
 				context.getEquipmentRenderer()));
+		// Phase 5 (spec 5A item 6): arrows that struck the companion stay
+		// visibly embedded — the vanilla StuckInBodyLayer is bound to the
+		// Avatar/Player render state, so this custom layer retypes it for
+		// the companion model.
+		addLayer(new CompanionArrowLayer(this, context));
 	}
 
 	private static Identifier texture(String name) {
@@ -54,6 +59,9 @@ public class CompanionRenderer extends HumanoidMobRenderer<CompanionEntity, Comp
 		state.isEmoting = entity.isEmoting();
 		state.seated = entity.isSeated();
 		state.crouching = entity.isShiftKeyDown();
+		// Phase 5 (spec 5A item 6): arrow count + a stable placement seed.
+		state.stuckArrows = entity.getArrowCount();
+		state.entityId = entity.getId();
 	}
 
 	@Override

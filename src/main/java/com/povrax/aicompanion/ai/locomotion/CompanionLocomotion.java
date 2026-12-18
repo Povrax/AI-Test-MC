@@ -168,6 +168,17 @@ public final class CompanionLocomotion {
 				companion.getFoodData().addExhaustion(0.03F);
 			}
 
+			// Phase 5 (spec 5B item 9): vanilla 0.2x move slowdown while a
+			// food/potion consumption runs in the off hand. Both the input
+			// fields and the horizontal delta are scaled once per tick —
+			// they are re-generated every tick, so this never compounds.
+			if (companion.isConsuming()) {
+				companion.xxa *= 0.2F;
+				companion.zza *= 0.2F;
+				Vec3 slowed = companion.getDeltaMovement();
+				companion.setDeltaMovement(slowed.x * 0.2D, slowed.y, slowed.z * 0.2D);
+			}
+
 			this.updateAutoSneak(companion, motion, horizontalSpeed);
 
 			if (companion.onGround() && this.jumpCooldown == 0 && this.airBoostTicks == 0
@@ -497,6 +508,54 @@ public final class CompanionLocomotion {
 					: new Vec3(fallback.x / fallbackLength, 0.0, fallback.z / fallbackLength);
 		}
 		return new Vec3(dx / length, 0.0, dz / length);
+	}
+
+	// ------------------------------------------------------------------
+	// Phase 5 (spec 5B item 8): sprint + jump bhop chain
+	// ------------------------------------------------------------------
+
+	/**
+	 * Grounded 0.42-style bhop with hazard gates (spec 5B item 8): refuses
+	 * the hop when the headroom, the landing column, the floor or the
+	 * vertical below are unsafe (never lava / never the void). Returns true
+	 * when the vertical impulse was applied.
+	 */
+	public static boolean tryBhop(CompanionEntity companion, double power) {
+		if (!companion.onGround() || companion.getDeltaMovement().y > 0.01D) {
+			return false;
+		}
+		Vec3 motion = companion.getDeltaMovement();
+		Vec3 heading;
+		if (motion.x * motion.x + motion.z * motion.z > 0.0025D) {
+			heading = new Vec3(motion.x, 0.0D, motion.z).normalize();
+		} else {
+			Vec3 look = companion.getLookAngle();
+			double horizontal = Math.sqrt(look.x * look.x + look.z * look.z);
+			if (horizontal < 0.05D) {
+				return false;
+			}
+			heading = new Vec3(look.x, 0.0D, look.z).normalize();
+		}
+		BlockPos feet = companion.blockPosition();
+		BlockPos ahead = feet.offset((int) Math.round(heading.x), 0, (int) Math.round(heading.z));
+		BlockPos landing = feet.offset((int) Math.round(heading.x * 2.0D), 0, (int) Math.round(heading.z * 2.0D));
+		var level = companion.level();
+		// Headroom at take-off + above the landing column.
+		if (!HazardScanner.isPassable(level, feet.above()) || !HazardScanner.isPassable(level, ahead.above())) {
+			return false;
+		}
+		if (!HazardScanner.isPassable(level, landing) || !HazardScanner.isPassable(level, landing.above())) {
+			return false;
+		}
+		// Safe floor + no void drop + never hop into buffered hazard (lava).
+		if (!HazardScanner.isSafeFloor(level, landing.below())
+				|| HazardScanner.isVoidBelow(level, landing, 3)
+				|| HazardScanner.isBufferedHazardBlock(level.getBlockState(landing))) {
+			return false;
+		}
+		companion.setDeltaMovement(motion.x, power, motion.z);
+		companion.syncMotion();
+		return true;
 	}
 
 	/** Heading for scans: current movement, falling back to the look direction. */

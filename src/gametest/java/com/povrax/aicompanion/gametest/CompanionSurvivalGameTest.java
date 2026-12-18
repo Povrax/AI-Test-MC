@@ -302,15 +302,31 @@ public final class CompanionSurvivalGameTest {
 		helper.assertTrue(food.getFoodLevel() == 19,
 				Component.literal("exhaustion past 4.0 must drop food to 19, got " + food.getFoodLevel()));
 
-		// Auto-eat from the backpack at <= 14.
+		// Auto-eat from the backpack at <= 14 — spec 5B item 9: a genuine
+		// 32-tick off-hand consumption, not an instant stat bump.
 		food.setFoodLevel(10);
 		companion.getInventory().setItem(0, new ItemStack(Items.COOKIE));
 		helper.assertTrue(food.autoEat(companion),
 				Component.literal("a hungry companion must auto-eat from the backpack"));
-		helper.assertTrue(food.getFoodLevel() > 10,
-				Component.literal("eating must restore food, got " + food.getFoodLevel()));
+		helper.assertTrue(companion.isUsingItem(),
+				Component.literal("auto-eat must start a real off-hand consumption"));
 		helper.assertTrue(companion.getInventory().getItem(0).isEmpty(),
-				Component.literal("the eaten cookie must leave the backpack"));
+				Component.literal("the cookie must move out of the backpack while eating"));
+		double[] foodAfterEat = {10.0D};
+		Runnable[] eatCheck = new Runnable[1];
+		eatCheck[0] = () -> {
+			if (companion.isUsingItem()) {
+				helper.runAfterDelay(4, eatCheck[0]);
+				return;
+			}
+			foodAfterEat[0] = food.getFoodLevel();
+			helper.assertTrue(foodAfterEat[0] > 10,
+					Component.literal("the completed consumption must restore food, got "
+							+ foodAfterEat[0]));
+			// The test's original succeed() still runs after the
+			// regeneration / starvation phases below.
+		};
+		helper.runAfterDelay(40, eatCheck[0]);
 
 		// Regeneration at >= 18 food.
 		food.setFoodLevel(20);

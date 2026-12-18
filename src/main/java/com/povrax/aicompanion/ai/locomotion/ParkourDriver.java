@@ -31,7 +31,8 @@ public final class ParkourDriver {
 	/** Abandon a route that has not advanced for this many ticks. */
 	private static final int STUCK_TIMEOUT = 120;
 	/** Minimum ticks between failed plan attempts (avoids A* spam). */
-	private static final int RETRY_COOLDOWN = 40;
+	/** Phase 5 (spec 5A item 1): failed plans wait 60 ticks before retrying. */
+	private static final int RETRY_COOLDOWN = 60;
 	/** A jump edge is at most this far away horizontally. */
 	private static final double MAX_JUMP_DISTANCE = 5.0;
 	/** A step-up hop node sits adjacent (one block centre-to-centre ≈ 1.0). */

@@ -276,13 +276,16 @@ public final class CompanionPhase3BGameTest {
 		companion.setTarget(zombie);
 
 		double startDistance = companion.distanceTo(zombie);
-		helper.runAfterDelay(25, () -> {
-			String tail = companion.getDebugTracker().tailText(40);
+		// Spec 5B item 9: the golden apple is consumed genuinely over 32
+		// ticks, so regeneration lands at ~t33 instead of instantly.
+		helper.runAfterDelay(45, () -> {
+			String tail = companion.getDebugTracker().tailText(70);
 			helper.assertTrue(tail.contains("healing retreat"),
 					Component.literal("sub-50% health must trigger the healing retreat, got:\n" + tail));
 			helper.assertTrue(companion.hasEffect(MobEffects.REGENERATION),
 					Component.literal("the golden apple must be consumed for regeneration"));
-			helper.assertTrue(companion.getInventory().getItem(0).isEmpty(),
+			helper.assertTrue(companion.getInventory().getItem(0).isEmpty()
+							&& companion.getInventory().getItem(CompanionEntity.SLOT_OFFHAND).isEmpty(),
 					Component.literal("the golden apple stack must be consumed"));
 			double distance = companion.distanceTo(zombie);
 			helper.assertTrue(distance > startDistance && distance >= 3.5,

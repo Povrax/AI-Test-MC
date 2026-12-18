@@ -16,19 +16,24 @@ import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.entity.player.Inventory;
 
 /**
- * Companion inventory GUI (spec item 8 + 3B item 3 + 4A item 2): a 3D
- * entity preview on the left, the companion's 4 armor slots, main-hand /
- * off-hand, the 27-slot backpack, the player's 36 inventory slots
- * (9 x 3 + hotbar), full 10-icon Health / Armor / Hunger bars with exact
- * numbers ({@code 24/24}, {@code X/20}, {@code 20/20}), and the Follow /
- * Stay toggle button.
+ * Companion inventory GUI (spec 5A item 5): a dark-slate 284x198 panel
+ * with zero gaps between the two columns.
  *
- * <p>Authentic vanilla light-gray theme (spec 4A item 2): {@code #C6C6C6}
- * panel fill with a 2px {@code #FFFFFF} top/left bevel, 2px
- * {@code #555555} bottom/right bevel and a {@code #000000} outer border.
- * Every slot is a crisp dark-gray frame — {@code #8B8B8B} interior with a
- * {@code #373737} top/left inner shadow and {@code #FFFFFF} bottom/right
- * inner highlight.
+ * <ul>
+ *   <li>Left column — framed 3D preview (#14161C box), the 4 armor slots,
+ *       the 2 hand slots, then the two side-by-side state toggle buttons
+ *       (Follow/Stay, Passive/Aggressive) at y=90..104.</li>
+ *   <li>Right column — the 9x3 backpack (x=120..280, y=14..66) above the
+ *       inset stats card (y=72..106) grouping the 10-icon Health / Armor /
+ *       Hunger bars with their exact numbers.</li>
+ *   <li>Bottom — the player's 9x3 + hotbar on vanilla spacing from
+ *       y=114 (hotbar y=172, ending at 188 inside the 198 panel).</li>
+ * </ul>
+ *
+ * <p>Colors: {@code #1E2028} panel fill, {@code #3A3F4B} border,
+ * {@code #14161C} slot / preview / card interiors, {@code #4A5060} 1px
+ * frames. Hearts shake while health &le; 6 and the hunger icons jitter
+ * while food &le; 6. Button labels always show the CURRENT state.
  */
 public class CompanionInventoryScreen extends AbstractContainerScreen<CompanionMenu> {
 	private static final Identifier HEART_FULL = Identifier.withDefaultNamespace("hud/heart/full");
@@ -41,35 +46,49 @@ public class CompanionInventoryScreen extends AbstractContainerScreen<CompanionM
 	private static final Identifier FOOD_HALF = Identifier.withDefaultNamespace("hud/food_half");
 	private static final Identifier FOOD_EMPTY = Identifier.withDefaultNamespace("hud/food_empty");
 
-	/** Vanilla light-gray panel colors (spec 4A item 2). */
-	private static final int PANEL_FILL = 0xFFC6C6C6;
-	private static final int PANEL_LIGHT = 0xFFFFFFFF;
-	private static final int PANEL_DARK = 0xFF555555;
-	private static final int PANEL_BORDER = 0xFF000000;
+	/** Dark-slate panel (spec 5A item 5). */
+	private static final int PANEL_FILL = 0xFF1E2028;
+	private static final int PANEL_BORDER = 0xFF3A3F4B;
 
-	/** Crisp dark-gray slot frames (spec 4A item 2): interior + inner bevel. */
-	private static final int SLOT_INTERIOR = 0xFF8B8B8B;
-	private static final int SLOT_SHADOW = 0xFF373737;
-	private static final int SLOT_HIGHLIGHT = 0xFFFFFFFF;
+	/** Slot / preview / stats-card interiors + their 1px frames. */
+	private static final int INSET_FILL = 0xFF14161C;
+	private static final int FRAME = 0xFF4A5060;
 
-	/** Stat bar rows below the companion section (spec 3B item 3). */
-	private static final int STAT_ROW_ONE = 114;
-	private static final int STAT_ROW_TWO = 126;
+	/** Label colors: white pops on the dark slate. */
+	private static final int LABEL_COLOR = 0xFFFFFFFF;
+	private static final int HEALTH_COLOR = 0xFF6C6C;
+	private static final int ARMOR_COLOR = 0xFFB0B0B0;
+	private static final int HUNGER_COLOR = 0xFFAA00;
 
-	/** Follow / Stay toggle (spec 4A item 2), below the portrait. */
-	private static final int FOLLOW_BUTTON_X = 84;
-	private static final int FOLLOW_BUTTON_Y = 94;
-	private static final int FOLLOW_BUTTON_WIDTH = 96;
-	private static final int FOLLOW_BUTTON_HEIGHT = 16;
+	/** Left-column state toggles (spec 5A item 5): y=90..104. */
+	private static final int BUTTON_Y = 90;
+	private static final int BUTTON_HEIGHT = 14;
+	private static final int FOLLOW_BUTTON_X = 6;
+	private static final int MODE_BUTTON_X = 60;
+	private static final int BUTTON_WIDTH = 52;
+
+	/** Inset stats card on the right column (spec 5A item 5). */
+	private static final int CARD_X = 120;
+	private static final int CARD_RIGHT = 280;
+	private static final int CARD_Y = 72;
+	private static final int CARD_BOTTOM = 106;
+	private static final int BAR_X = 124;
+	private static final int BAR_Y_ONE = 74;
+	private static final int BAR_Y_TWO = 85;
+	private static final int BAR_Y_THREE = 96;
+	private static final int NUMBER_X = 216;
 
 	private Button followButton;
+	private Button modeButton;
 
 	public CompanionInventoryScreen(CompanionMenu menu, Inventory inventory, Component title) {
-		super(menu, inventory, title, 290, 230);
+		super(menu, inventory, title, 284, 198);
 		this.titleLabelX = 8;
 		this.titleLabelY = 4;
 		this.inventoryLabelX = 8;
-		this.inventoryLabelY = 138;
+		// Player caption sits between the buttons (end y=104) and the
+		// player grid (y=114): 105 + 9px font ends exactly at 114.
+		this.inventoryLabelY = 105;
 	}
 
 	@Override
@@ -79,27 +98,38 @@ public class CompanionInventoryScreen extends AbstractContainerScreen<CompanionM
 			if (this.menu != null) {
 				ClientPlayNetworking.send(new CompanionNetwork.ToggleFollowPayload(this.menu.getEntityId()));
 			}
-		}).bounds(this.leftPos + FOLLOW_BUTTON_X, this.topPos + FOLLOW_BUTTON_Y,
-				FOLLOW_BUTTON_WIDTH, FOLLOW_BUTTON_HEIGHT).build());
+		}).bounds(this.leftPos + FOLLOW_BUTTON_X, this.topPos + BUTTON_Y,
+				BUTTON_WIDTH, BUTTON_HEIGHT).build());
+		this.modeButton = this.addRenderableWidget(Button.builder(this.modeLabel(), button -> {
+			if (this.menu != null) {
+				ClientPlayNetworking.send(new CompanionNetwork.ToggleCombatModePayload(this.menu.getEntityId()));
+			}
+		}).bounds(this.leftPos + MODE_BUTTON_X, this.topPos + BUTTON_Y,
+				BUTTON_WIDTH, BUTTON_HEIGHT).build());
 	}
 
 	/**
-	 * Action label (spec 4A item 2): shows what the click will do — a
-	 * staying (seated) companion offers "Follow", a following one "Stay".
+	 * Action label (spec 5A item 5): shows the CURRENT state — a staying
+	 * (seated) companion offers "Stay", a following one "Follow".
 	 */
 	private Component followLabel() {
 		CompanionEntity companion = this.menu != null ? this.menu.getCompanion() : null;
-		return Component.literal(companion != null && companion.isOrderedToSit() ? "Follow" : "Stay");
+		return Component.literal(companion != null && companion.isOrderedToSit() ? "Stay" : "Follow");
+	}
+
+	/** Stance label (spec 5A item 5): "Passive" or "Aggressive". */
+	private Component modeLabel() {
+		CompanionEntity companion = this.menu != null ? this.menu.getCompanion() : null;
+		return Component.literal(companion != null && companion.isPassive() ? "Passive" : "Aggressive");
 	}
 
 	@Override
 	public void extractLabels(GuiGraphicsExtractor graphics) {
-		// Our title plus the player-inventory caption above its slot rows —
-		// no vanilla captions anywhere else on this screen.
+		// White labels on the dark slate (spec 5A item 5).
 		graphics.text(this.font, this.title, this.titleLabelX, this.titleLabelY,
-				net.minecraft.util.CommonColors.DARK_GRAY, false);
+				LABEL_COLOR, false);
 		graphics.text(this.font, this.playerInventoryTitle, this.inventoryLabelX, this.inventoryLabelY,
-				net.minecraft.util.CommonColors.DARK_GRAY, false);
+				LABEL_COLOR, false);
 	}
 
 	@Override
@@ -107,62 +137,73 @@ public class CompanionInventoryScreen extends AbstractContainerScreen<CompanionM
 		int xo = this.leftPos;
 		int yo = this.topPos;
 
-		// Authentic vanilla light-gray panel (spec 4A item 2): black outer
-		// border, 2px white top/left bevel, 2px #555 bottom/right bevel,
-		// #C6C6C6 fill.
+		// Dark-slate panel: 1px #3A3F4B border, #1E2028 fill (spec 5A item 5).
 		graphics.fill(xo, yo, xo + this.imageWidth, yo + this.imageHeight, PANEL_BORDER);
 		graphics.fill(xo + 1, yo + 1, xo + this.imageWidth - 1, yo + this.imageHeight - 1, PANEL_FILL);
-		graphics.fill(xo + 1, yo + 1, xo + this.imageWidth - 1, yo + 3, PANEL_LIGHT);
-		graphics.fill(xo + 1, yo + 1, xo + 3, yo + this.imageHeight - 1, PANEL_LIGHT);
-		graphics.fill(xo + 1, yo + this.imageHeight - 3, xo + this.imageWidth - 1, yo + this.imageHeight - 1,
-				PANEL_DARK);
-		graphics.fill(xo + this.imageWidth - 3, yo + 1, xo + this.imageWidth - 1, yo + this.imageHeight - 1,
-				PANEL_DARK);
 
-		// 3D entity preview on the left (spec item 8): rotates toward the mouse.
+		// Framed 3D preview box (6,14)-(76,86) with #14161C interior.
+		graphics.fill(xo + 6, yo + 14, xo + 76, yo + 86, INSET_FILL);
+		frameRect(graphics, xo + 6, yo + 14, xo + 76, yo + 86);
+
 		CompanionEntity companion = this.menu.getCompanion();
 		if (companion != null && companion.isAlive()) {
 			EntityPortraitWidget.extractEntityInInventoryFollowsMouse(
-					graphics, xo + 8, yo + 14, xo + 78, yo + 86, 34.0F, 0.0625F, companion);
+					graphics, xo + 8, yo + 16, xo + 74, yo + 84, 34.0F, 0.0625F, companion);
 		}
 
-		// Follow / Stay button keeps its label in sync with the entity state
-		// (the server may flip it while this screen is open).
+		// Inset stats card (120,72)-(280,106) grouping the three bars.
+		graphics.fill(xo + CARD_X, yo + CARD_Y, xo + CARD_RIGHT, yo + CARD_BOTTOM, INSET_FILL);
+		frameRect(graphics, xo + CARD_X, yo + CARD_Y, xo + CARD_RIGHT, yo + CARD_BOTTOM);
+
+		// Buttons keep their labels in sync with the (server-mirrored)
+		// entity state every frame (spec 5A item 5).
 		if (this.followButton != null) {
 			this.followButton.setMessage(this.followLabel());
 		}
+		if (this.modeButton != null) {
+			this.modeButton.setMessage(this.modeLabel());
+		}
 
-		// Crisp dark-gray slot frames for EVERY bound slot: the companion's
-		// 33 and the player's 36 (spec 4A item 2).
+		// Every bound slot: #14161C interior + 1px #4A5060 frame.
 		for (Slot slot : this.menu.slots) {
 			int sx = xo + slot.x;
 			int sy = yo + slot.y;
-			graphics.fill(sx, sy, sx + 16, sy + 16, SLOT_INTERIOR);
-			graphics.fill(sx, sy, sx + 16, sy + 1, SLOT_SHADOW);
-			graphics.fill(sx, sy, sx + 1, sy + 16, SLOT_SHADOW);
-			graphics.fill(sx, sy + 15, sx + 16, sy + 16, SLOT_HIGHLIGHT);
-			graphics.fill(sx + 15, sy, sx + 16, sy + 16, SLOT_HIGHLIGHT);
+			graphics.fill(sx, sy, sx + 16, sy + 16, INSET_FILL);
+			frameRect(graphics, sx, sy, sx + 16, sy + 16);
 		}
 
-		// Full 10-icon stat bars + exact numbers (spec 3B item 3):
-		// 24/24 HP, X/20 Armor, 20/20 Hunger.
+		// 10-icon bars + exact numbers inside the card (spec 5A item 5).
 		float maxHealth = companion != null ? companion.getMaxHealth() : 24.0F;
 		float health = companion != null ? companion.getHealth() : 0.0F;
 		int armor = companion != null ? companion.getArmorValue() : 0;
 		int food = companion != null ? companion.getFoodLevel() : 20;
+		int animTick = this.minecraft != null && this.minecraft.level != null
+				? (int) this.minecraft.level.getGameTime() : 0;
 
-		drawIconBar(graphics, xo + 8, yo + STAT_ROW_ONE, HEART_FULL, HEART_HALF, HEART_EMPTY,
+		// Low-HP hearts shake (≤ 6.0F), low-food icons jitter (≤ 6).
+		int heartShake = health <= 6.0F ? (animTick / 2) % 2 : 0;
+		int hungerJitter = food <= 6 ? (animTick / 2 + 1) % 2 : 0;
+
+		drawIconBar(graphics, xo + BAR_X + heartShake, yo + BAR_Y_ONE, HEART_FULL, HEART_HALF, HEART_EMPTY,
 				health, maxHealth);
 		graphics.text(this.font, Math.round(health) + "/" + Math.round(maxHealth),
-				xo + 102, yo + STAT_ROW_ONE, 0xFF5555, false);
+				xo + NUMBER_X, yo + BAR_Y_ONE, HEALTH_COLOR, false);
 
-		drawIconBar(graphics, xo + 150, yo + STAT_ROW_ONE, ARMOR_FULL, ARMOR_HALF, ARMOR_EMPTY,
+		drawIconBar(graphics, xo + BAR_X, yo + BAR_Y_TWO, ARMOR_FULL, ARMOR_HALF, ARMOR_EMPTY,
 				armor, 20.0F);
-		graphics.text(this.font, armor + "/20", xo + 244, yo + STAT_ROW_ONE, 0xAAAAAA, false);
+		graphics.text(this.font, armor + "/20", xo + NUMBER_X, yo + BAR_Y_TWO, ARMOR_COLOR, false);
 
-		drawIconBar(graphics, xo + 8, yo + STAT_ROW_TWO, FOOD_FULL, FOOD_HALF, FOOD_EMPTY,
+		drawIconBar(graphics, xo + BAR_X + hungerJitter, yo + BAR_Y_THREE, FOOD_FULL, FOOD_HALF, FOOD_EMPTY,
 				food, 20.0F);
-		graphics.text(this.font, food + "/20", xo + 102, yo + STAT_ROW_TWO, 0xFFAA00, false);
+		graphics.text(this.font, food + "/20", xo + NUMBER_X, yo + BAR_Y_THREE, HUNGER_COLOR, false);
+	}
+
+	/** Draws a 1px #4A5060 frame around the given exclusive bounds. */
+	private static void frameRect(GuiGraphicsExtractor graphics, int left, int top, int right, int bottom) {
+		graphics.fill(left, top, right, top + 1, FRAME);
+		graphics.fill(left, bottom - 1, right, bottom, FRAME);
+		graphics.fill(left, top, left + 1, bottom, FRAME);
+		graphics.fill(right - 1, top, right, bottom, FRAME);
 	}
 
 	/**

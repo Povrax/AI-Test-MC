@@ -17,4 +17,8 @@ public class CompanionRenderState extends HumanoidRenderState {
 	 * base extraction fills stays independent.
 	 */
 	public boolean crouching;
+	/** Phase 5 (spec 5A item 6): vanilla arrow count mirrored for the stuck-arrow layer. */
+	public int stuckArrows;
+	/** Stable per-entity seed for the stuck-arrow placement randomness. */
+	public int entityId;
 }

@@ -136,30 +136,32 @@ public final class CompanionFoodData {
 			return false;
 		}
 		ItemStack offHand = companion.getInventory().getItem(CompanionEntity.SLOT_OFFHAND);
-		if (tryConsume(offHand)) {
+		if (isAutoFood(offHand) && companion.beginConsume(CompanionEntity.SLOT_OFFHAND)) {
+			this.eatCooldown = EAT_COOLDOWN;
 			return true;
 		}
 		for (int slot = 0; slot < CompanionEntity.BACKPACK_SIZE; slot++) {
-			if (tryConsume(companion.getInventory().getItem(slot))) {
+			if (isAutoFood(companion.getInventory().getItem(slot)) && companion.beginConsume(slot)) {
+				this.eatCooldown = EAT_COOLDOWN;
 				return true;
 			}
 		}
 		return false;
 	}
 
-	private boolean tryConsume(ItemStack stack) {
-		FoodProperties food = stack.get(DataComponents.FOOD);
-		if (food == null || stack.isEmpty()) {
-			return false;
-		}
-		if (this.foodLevel >= 20 && !food.canAlwaysEat()) {
-			return false;
-		}
+	/** Phase 5 (spec 5B item 9): auto-eat targets FOOD CONSUMABLE stacks. */
+	private static boolean isAutoFood(ItemStack stack) {
+		return !stack.isEmpty() && stack.has(DataComponents.FOOD) && stack.has(DataComponents.CONSUMABLE);
+	}
+
+	/**
+	 * Phase 5 (spec 5B item 9): nutrition from a completed off-hand
+	 * consumption. The vanilla {@code FoodProperties} listener only feeds
+	 * players, so the companion applies its own food here.
+	 */
+	public void applyConsumedFood(FoodProperties food) {
 		this.foodLevel = Math.clamp(this.foodLevel + food.nutrition(), 0, 20);
 		this.saturation = Math.max(0.0F, Math.min(this.saturation + food.saturation(), (float) this.foodLevel));
-		stack.shrink(1);
-		this.eatCooldown = EAT_COOLDOWN;
-		return true;
 	}
 
 	// ------------------------------------------------------------------

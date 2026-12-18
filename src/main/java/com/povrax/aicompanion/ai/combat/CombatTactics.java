@@ -45,6 +45,26 @@ public final class CombatTactics {
 	public static final double HEAL_HEALTH_RATIO = 0.50;
 	/** Sprint-retreat distance while healing (spec 3B item 6): 6.5 blocks. */
 	public static final double HEAL_RETREAT_DISTANCE = 6.5;
+	/** Spear / trident strike reach (spec 5B item 8). */
+	public static final double SPEAR_ATTACK_RANGE = 3.8;
+	/** Spear strike pullback sprint distance (spec 5B item 8). */
+	public static final double SPEAR_PULLBACK_DISTANCE = 4.5;
+	/** Hostiles closer than this force melee (spec 5B item 7). */
+	public static final double BOW_MELEE_BREACH = 6.0;
+	/** Ranged perimeter: close inside this (spec 5B item 7). */
+	public static final double RANGED_MIN = 10.0;
+	/** Ranged perimeter: back off beyond this (spec 5B item 7). */
+	public static final double RANGED_MAX = 16.0;
+	/** Chase speed bands (spec 5B item 8): sprint at/above this, bhop beyond BHOP_DISTANCE. */
+	public static final double WALK_BAND = 3.5;
+	/** Above this chase distance a fast target gets the sprint+jump bhop chain. */
+	public static final double BHOP_DISTANCE = 7.0;
+	/** Once-per-engagement chance to run the aggressive bhop charge (spec 5B item 8). */
+	public static final float BHOP_CHARGE_CHANCE = 0.35F;
+	/** Full-draw bow velocity (getPowerForTime(20) * 3.0 = 3.0). */
+	public static final float ARROW_BASE_SPEED = 3.0F;
+	/** Target movement speed at or above which a chase target counts as fast (spec 5B item 8). */
+	public static final double FAST_CHASE_SPEED = 0.28;
 
 	/** Tactical mode for the current tick. */
 	public enum Mode {
@@ -73,13 +93,86 @@ public final class CombatTactics {
 	 * @param attackReady true when the attack cooldown has expired
 	 */
 	public static Mode decide(double healthRatio, double distance, boolean attackReady) {
+		return decide(healthRatio, distance, attackReady, ATTACK_RANGE);
+	}
+
+	/**
+	 * Overload with a dynamic reach: a trident/spear strikes from
+	 * {@link #SPEAR_ATTACK_RANGE} instead of the vanilla {@link #ATTACK_RANGE}.
+	 */
+	public static Mode decide(double healthRatio, double distance, boolean attackReady, double attackRange) {
 		if (healthRatio <= FLEE_HEALTH_RATIO) {
 			return Mode.FLEE;
 		}
 		if (attackReady) {
-			return distance <= ATTACK_RANGE ? Mode.ATTACK : Mode.APPROACH;
+			return distance <= attackRange ? Mode.ATTACK : Mode.APPROACH;
 		}
 		return distance < KITE_RANGE ? Mode.KITE : Mode.STRAFE;
+	}
+
+	/** Reach for the held weapon: trident/spear 3.8, everything else 2.9. */
+	public static double attackRangeFor(net.minecraft.world.item.ItemStack held) {
+		return held.getItem() instanceof net.minecraft.world.item.TridentItem
+				? SPEAR_ATTACK_RANGE
+				: ATTACK_RANGE;
+	}
+
+	/** Once-per-engagement aggressive bhop charge roll (spec 5B item 8): 35%. */
+	public static boolean rollBhopCharge(net.minecraft.util.RandomSource random) {
+		return random.nextFloat() < BHOP_CHARGE_CHANCE;
+	}
+
+	/**
+	 * Ballistic lead prediction (spec 5B item 7): flies for {@code distance / 3.0}
+	 * ticks, compensating the target's per-tick velocity plus the vanilla
+	 * gravity arc ({@code +0.05 * t^2} blocks of extra aim height).
+	 */
+	public static Vec3 predictAimPoint(Vec3 eye, Vec3 targetPos, Vec3 targetVelocityPerTick, double distance) {
+		double tFlight = distance / (double) ARROW_BASE_SPEED;
+		return targetPos
+				.add(targetVelocityPerTick.scale(tFlight))
+				.add(0.0D, 0.05D * tFlight * tFlight, 0.0D);
+	}
+
+	/**
+	 * Multi-threat shield bisector (spec 5A item 2): averages the unit
+	 * directions of at least two threats that lie inside the current
+	 * forward 180-degree arc and returns the yaw (degrees) to face them.
+	 * Returns {@link Double#NaN} when fewer than two threats qualify.
+	 *
+	 * @param threats threat positions in world coordinates
+	 * @param currentYaw companion yaw, 0 = +Z (south)
+	 */
+	public static double bisectorYaw(double selfX, double selfZ, double currentYaw, List<Vec3> threats) {
+		if (threats.size() < 2) {
+			return Double.NaN;
+		}
+		double fwdX = -Math.sin(Math.toRadians(currentYaw));
+		double fwdZ = Math.cos(Math.toRadians(currentYaw));
+		double sumX = 0.0D;
+		double sumZ = 0.0D;
+		int inside = 0;
+		for (Vec3 threat : threats) {
+			double dx = threat.x - selfX;
+			double dz = threat.z - selfZ;
+			double len = Math.sqrt(dx * dx + dz * dz);
+			if (len < 1.0E-4) {
+				continue;
+			}
+			if ((dx * fwdX + dz * fwdZ) / len >= 0.0D) {
+				sumX += dx / len;
+				sumZ += dz / len;
+				inside++;
+			}
+		}
+		if (inside < 2) {
+			return Double.NaN;
+		}
+		double len = Math.sqrt(sumX * sumX + sumZ * sumZ);
+		if (len < 1.0E-4) {
+			return Double.NaN;
+		}
+		return Math.toDegrees(Math.atan2(-sumX, sumZ));
 	}
 
 	/**

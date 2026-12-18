@@ -4,6 +4,7 @@ import java.util.EnumSet;
 
 import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
 import com.povrax.aicompanion.ai.locomotion.CompanionSpeeds;
+import com.povrax.aicompanion.ai.locomotion.CompanionLocomotion;
 import com.povrax.aicompanion.ai.locomotion.ParkourDriver;
 import com.povrax.aicompanion.entity.CompanionEntity;
 
@@ -121,6 +122,15 @@ public class CompanionFollowGoal extends Goal {
 		}
 
 		this.companion.getLookControl().setLookAt(owner, 10.0F, this.companion.getMaxHeadXRot());
+
+		// Phase 5 (spec 5B item 8): chasing an owner beyond 7 blocks while
+		// sprinting chains safe sprint + jump bhop hops.
+		double chaseDistance = this.companion.distanceTo(owner);
+		if (chaseDistance > 7.0D && this.sprinting
+				&& CompanionLocomotion.tryBhop(this.companion, 0.42D)) {
+			tracker.record(this.companion.tickCount, "follow",
+					"bhop toward owner (" + (Math.round(chaseDistance * 10.0) / 10.0) + " blocks)");
+		}
 
 		// Active parkour route: execute every tick until arrival or failure.
 		if (this.companion.getParkourRoute() != null) {

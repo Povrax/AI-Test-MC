@@ -30,7 +30,9 @@ public final class ParkourPlanner {
 	/** Planning radius around the goal, in blocks. */
 	public static final int RADIUS = 24;
 	/** Hard cap on A* expansions so a plan never stalls a tick. */
-	private static final int MAX_EXPANSIONS = 30000;
+	public static final int MAX_EXPANSIONS = 3500;
+	/** Phase 5 TPS guard (spec 5A item 1): wall-clock budget for one {@code plan()} call. */
+	public static final long PLAN_BUDGET_NANOS = 2_000_000L;
 	/** Vertical span (relative to the goal) the search may wander through. */
 	private static final int MAX_Y_SPAN = 8;
 	/** A jump edge spans this many blocks of horizontal gap (1–3) plus the landing. */
@@ -71,7 +73,8 @@ public final class ParkourPlanner {
 
 		Frame goalFrame = null;
 		int expansions = 0;
-		while (!open.isEmpty() && expansions < MAX_EXPANSIONS) {
+		long budgetDeadline = System.nanoTime() + PLAN_BUDGET_NANOS;
+		while (!open.isEmpty() && expansions < MAX_EXPANSIONS && System.nanoTime() < budgetDeadline) {
 			Frame current = open.poll();
 			if (closed.contains(current.pos)) {
 				continue;

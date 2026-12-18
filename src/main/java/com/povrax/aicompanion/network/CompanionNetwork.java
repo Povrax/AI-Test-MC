@@ -62,6 +62,23 @@ public final class CompanionNetwork {
 		}
 	}
 
+	/**
+	 * Client → server: flips the synced combat stance between AGGRESSIVE
+	 * and PASSIVE (spec 5A item 4). The server verifies ownership before
+	 * touching the companion.
+	 */
+	public record ToggleCombatModePayload(int entityId) implements CustomPacketPayload {
+		public static final CustomPacketPayload.Type<ToggleCombatModePayload> TYPE = new CustomPacketPayload.Type<>(				Identifier.fromNamespaceAndPath(AICompanion.MOD_ID, "toggle_combat_mode"));
+		public static final StreamCodec<RegistryFriendlyByteBuf, ToggleCombatModePayload> CODEC = StreamCodec.composite(
+				net.minecraft.network.codec.ByteBufCodecs.VAR_INT, ToggleCombatModePayload::entityId,
+				ToggleCombatModePayload::new);
+
+		@Override
+		public CustomPacketPayload.Type<? extends CustomPacketPayload> type() {
+			return TYPE;
+		}
+	}
+
 	/** Server → client: one companion's state so the HUD can show it (incl. hunger/armor, spec item 9). */
 	public record CompanionStatePayload(int entityId, String name, int personality, int emote, float health,
 			int distance, int foodLevel, int armor) implements CustomPacketPayload {
@@ -154,6 +171,7 @@ public final class CompanionNetwork {
 		PayloadTypeRegistry.serverboundPlay().register(SpeechPayload.TYPE, SpeechPayload.CODEC);
 		PayloadTypeRegistry.serverboundPlay().register(DebugTogglePayload.TYPE, DebugTogglePayload.CODEC);
 		PayloadTypeRegistry.serverboundPlay().register(ToggleFollowPayload.TYPE, ToggleFollowPayload.CODEC);
+		PayloadTypeRegistry.serverboundPlay().register(ToggleCombatModePayload.TYPE, ToggleCombatModePayload.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(CompanionStatePayload.TYPE, CompanionStatePayload.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(CompanionReplyPayload.TYPE, CompanionReplyPayload.CODEC);
 		PayloadTypeRegistry.clientboundPlay().register(CompanionDebugPayload.TYPE, CompanionDebugPayload.CODEC);
@@ -184,6 +202,14 @@ public final class CompanionNetwork {
 			context.server().execute(() -> handleToggleFollow(player, payload.entityId()));
 		});
 
+		ServerPlayNetworking.registerGlobalReceiver(ToggleCombatModePayload.TYPE, (payload, context) -> {
+			ServerPlayer player = context.player();
+			if (player == null) {
+				return;
+			}
+			context.server().execute(() -> handleToggleCombatMode(player, payload.entityId()));
+		});
+
 		ServerPlayConnectionEvents.DISCONNECT.register((listener, server) ->
 				CompanionDebugSessions.get().remove(listener.player.getUUID()));
 	}
@@ -202,6 +228,29 @@ public final class CompanionNetwork {
 			return;
 		}
 		companion.setOrderedToSit(!companion.isOrderedToSit());
+	}
+
+	/**
+	 * Applies the GUI combat-stance toggle (spec 5A item 4): only the
+	 * owner may flip {@code DATA_COMBAT_MODE}. Entering PASSIVE drops the
+	 * current target immediately so every gated target selector and the
+	 * combat goal stand down on the next tick.
+	 */
+	public static void handleToggleCombatMode(Player player, int entityId) {
+		if (!(player.level().getEntity(entityId) instanceof CompanionEntity companion)) {
+			return;
+		}
+		EntityReference<LivingEntity> owner = companion.getOwnerReference();
+		if (owner == null || !owner.getUUID().equals(player.getUUID())) {
+			return;
+		}
+		boolean passive = !companion.isPassive();
+		companion.setCombatMode(passive
+				? CompanionEntity.COMBAT_MODE_PASSIVE
+				: CompanionEntity.COMBAT_MODE_AGGRESSIVE);
+		if (passive) {
+			companion.setTarget(null);
+		}
 	}
 
 	/** Pushes the HUD state for a companion to a player when the client can receive it. */

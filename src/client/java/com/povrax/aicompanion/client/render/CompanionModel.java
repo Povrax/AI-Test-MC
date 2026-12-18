@@ -33,6 +33,16 @@ public class CompanionModel extends HumanoidModel<CompanionRenderState> {
 		}
 	}
 
+	/**
+	 * Phase 5 (spec 5A item 6): body parts the stuck-arrow layer picks
+	 * placements from (vanilla {@code PlayerModel.getRandomBodyPart}
+	 * equivalent — the HumanoidModel parts are protected).
+	 */
+	public ModelPart[] stuckBodyParts() {
+		return new ModelPart[] {this.head, this.body,
+				this.rightArm, this.leftArm, this.rightLeg, this.leftLeg};
+	}
+
 	public static LayerDefinition createBodyLayer() {
 		MeshDefinition mesh = HumanoidModel.createMesh(CubeDeformation.NONE, 0.0F);
 		return LayerDefinition.create(mesh, 64, 64);

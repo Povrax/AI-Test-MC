@@ -19,6 +19,9 @@ import com.povrax.aicompanion.registry.ModEntities;
 
 import net.fabricmc.fabric.api.menu.v1.ExtendedMenuProvider;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.core.particles.ItemParticleOption;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.syncher.EntityDataAccessor;
 import net.minecraft.network.syncher.EntityDataSerializers;
@@ -43,6 +46,7 @@ import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.food.FoodProperties;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.Pose;
 import net.minecraft.world.entity.SpawnGroupData;
@@ -70,6 +74,7 @@ import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.arrow.AbstractArrow;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.Consumable;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.ServerLevelAccessor;
@@ -85,6 +90,9 @@ import net.minecraft.world.phys.Vec3;
 public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvider<CompanionMenu.Data> {
 	/** Backpack rows: 27 main storage slots (spec item 8). */
 	public static final int BACKPACK_SIZE = 27;
+	/** Combat stance constants (spec 5A item 4). */
+	public static final int COMBAT_MODE_AGGRESSIVE = 0;
+	public static final int COMBAT_MODE_PASSIVE = 1;
 	/** Inventory slot indices inside the 33-slot companion container (spec item 8). */
 	public static final int SLOT_HEAD = 27;
 	public static final int SLOT_CHEST = 28;
@@ -111,6 +119,9 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 			CompanionEntity.class, EntityDataSerializers.FLOAT);
 	private static final EntityDataAccessor<Float> DATA_FOOD_EXHAUSTION = SynchedEntityData.defineId(
 			CompanionEntity.class, EntityDataSerializers.FLOAT);
+	/** Phase 5 (spec 5A item 4): synced combat stance — 0 aggressive, 1 passive. */
+	private static final EntityDataAccessor<Integer> DATA_COMBAT_MODE = SynchedEntityData.defineId(
+			CompanionEntity.class, EntityDataSerializers.INT);
 
 	/** Client-side animation state, restarted whenever {@link #getEmoteSerial()} changes. */
 	public final AnimationState emoteAnimationState = new AnimationState();
@@ -171,12 +182,48 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		this.parkourRoute = route;
 	}
 
+	// ------------------------------------------------------------------
+	// Phase 5 (spec 5A items 3 + 4): combat latch + passive stance
+	// ------------------------------------------------------------------
+
+	/** Tick until which the combat goal counts as engaged (spec 5A item 3). */
+	private int combatEngagedUntil = -1;
+
+	/** Called by {@link CompanionCombatGoal} on start and every active tick. */
+	public void markCombatEngaged() {
+		this.combatEngagedUntil = this.tickCount + 3;
+	}
+
+	/** True while the combat goal is running (survives target flicker). */
+	public boolean isCombatEngaged() {
+		return this.tickCount <= this.combatEngagedUntil;
+	}
+
+	/** Synced combat stance (spec 5A item 4): true = passive, no auto-targeting. */
+	public boolean isPassive() {
+		return this.entityData.get(DATA_COMBAT_MODE) == COMBAT_MODE_PASSIVE;
+	}
+
+	public int getCombatMode() {
+		return this.entityData.get(DATA_COMBAT_MODE);
+	}
+
+	/** Sets the synced stance; {@code mode} is a {@code COMBAT_MODE_*} constant. */
+	public void setCombatMode(int mode) {
+		this.entityData.set(DATA_COMBAT_MODE, mode);
+	}
+
 	/**
 	 * True while a threat must freeze parkour launches (spec item 7): a
 	 * living combat target, or a moving arrow inside 8 blocks — jumping
 	 * while engaged would kite the companion into the fight.
 	 */
 	public boolean isParkourThreatened() {
+		// Phase 5 (spec 5A item 3): the combat latch keeps parkour frozen
+		// for 3 ticks after the goal was active even if the target flickers.
+		if (this.isCombatEngaged()) {
+			return true;
+		}
 		LivingEntity target = this.getTarget();
 		if (target != null && target.isAlive()) {
 			return true;
@@ -292,7 +339,7 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		this.targetSelector.addGoal(1, new OwnerHurtByTargetGoal(this) {
 			@Override
 			public boolean canUse() {
-				if (!super.canUse()) {
+				if (!super.canUse() || CompanionEntity.this.isPassive()) {
 					return false;
 				}
 				LivingEntity owner = CompanionEntity.this.getOwner();
@@ -302,7 +349,7 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		this.targetSelector.addGoal(2, new OwnerHurtTargetGoal(this) {
 			@Override
 			public boolean canUse() {
-				if (!super.canUse()) {
+				if (!super.canUse() || CompanionEntity.this.isPassive()) {
 					return false;
 				}
 				LivingEntity owner = CompanionEntity.this.getOwner();
@@ -312,10 +359,18 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		this.targetSelector.addGoal(3, new HurtByTargetGoal(this) {
 			@Override
 			public boolean canUse() {
-				return super.canUse() && !CompanionEntity.this.isFriendlyProtected(this.mob.getLastHurtByMob());
+				return super.canUse()
+						&& !CompanionEntity.this.isPassive()
+						&& !CompanionEntity.this.isFriendlyProtected(this.mob.getLastHurtByMob());
 			}
 		}.setAlertOthers());
-		this.targetSelector.addGoal(4, new NearestAttackableTargetGoal<>(this, Monster.class, true, true));
+		// Phase 5 (spec 5A item 4): passive mode stands every selector down.
+		this.targetSelector.addGoal(4, new NearestAttackableTargetGoal<>(this, Monster.class, true, true) {
+			@Override
+			public boolean canUse() {
+				return !CompanionEntity.this.isPassive() && super.canUse();
+			}
+		});
 	}
 
 	// ------------------------------------------------------------------
@@ -392,6 +447,7 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		builder.define(DATA_EMOTE, CompanionEmote.NONE.ordinal());
 		builder.define(DATA_EMOTE_TICKS, 0);
 		builder.define(DATA_EMOTE_SERIAL, 0);
+		builder.define(DATA_COMBAT_MODE, COMBAT_MODE_AGGRESSIVE);
 		builder.define(DATA_LAST_REPLY, Optional.empty());
 		builder.define(DATA_FOOD_LEVEL, 20);
 		builder.define(DATA_FOOD_SATURATION, 5.0F);
@@ -478,6 +534,13 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 			// Standing up always cancels the running emote (spec item 1):
 			// a lingering SIT_DOWN would keep driving the seated pose.
 			this.stopEmote();
+			// Phase 5 (spec 5A item 4): standing must hard-clear the seated
+			// render flag (isOrderedToSit is already false), any active
+			// parkour route and the current path BEFORE the follow goal may
+			// move the companion.
+			this.setParkourRoute(null);
+			this.getNavigation().stop();
+			this.jumping = false;
 		}
 		this.applyEmotePose();
 	}
@@ -542,6 +605,120 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	/** The persistent 33-slot companion inventory (spec item 8). */
 	public SimpleContainer getInventory() {
 		return this.inventory;
+	}
+
+	// ------------------------------------------------------------------
+	// Phase 5 (spec 5B item 9): genuine 32-tick off-hand consumption
+	// ------------------------------------------------------------------
+
+	/** Inventory slot the parked off-hand item returns to, or -1 when idle. */
+	private int consumptionReturnSlot = -1;
+	/** True while {@link #completeUsingItem()} performs the restore swap. */
+	private boolean finishingConsumption = false;
+
+	/** True while a food/potion/golden-apple consumption is running. */
+	public boolean isConsuming() {
+		return this.consumptionReturnSlot >= 0 && this.isUsingItem();
+	}
+
+	/**
+	 * Starts a vanilla {@code startUsingItem(OFF_HAND)} consumption of the
+	 * CONSUMABLE stack in {@code slot}. Any shield/food parked in the off
+	 * hand moves into {@code slot} and returns when the use finishes or is
+	 * cancelled. Returns false when the item is not consumable or another
+	 * use is already running.
+	 */
+	public boolean beginConsume(int slot) {
+		if (this.isUsingItem() || this.consumptionReturnSlot >= 0) {
+			return false;
+		}
+		if (slot < 0 || slot >= this.inventory.getContainerSize()) {
+			return false;
+		}
+		if (slot == SLOT_MAINHAND) {
+			// The main hand stays a weapon slot — never park gear there.
+			return false;
+		}
+		ItemStack stack = this.inventory.getItem(slot);
+		if (stack.isEmpty() || !stack.has(DataComponents.CONSUMABLE)) {
+			return false;
+		}
+		if (slot != SLOT_OFFHAND) {
+			ItemStack parked = this.inventory.getItem(SLOT_OFFHAND);
+			this.inventory.setItem(slot, parked);
+			this.inventory.setItem(SLOT_OFFHAND, stack);
+		}
+		this.consumptionReturnSlot = slot;
+		// setChanged already synced the off-hand equipment; capture the stack.
+		this.startUsingItem(InteractionHand.OFF_HAND);
+		return this.isUsingItem();
+	}
+
+	@Override
+	public void stopUsingItem() {
+		boolean cancelling = this.consumptionReturnSlot >= 0 && !this.finishingConsumption;
+		super.stopUsingItem();
+		if (cancelling) {
+			int slot = this.consumptionReturnSlot;
+			this.consumptionReturnSlot = -1;
+			if (slot != SLOT_OFFHAND) {
+				// Interrupted before completion: parked shield back to the
+				// off hand, untouched food back into its backpack slot.
+				ItemStack parked = this.inventory.getItem(slot);
+				ItemStack food = this.inventory.getItem(SLOT_OFFHAND);
+				this.inventory.setItem(SLOT_OFFHAND, parked);
+				this.inventory.setItem(slot, food);
+			}
+		}
+	}
+
+	@Override
+	public void completeUsingItem() {
+		boolean consuming = this.consumptionReturnSlot >= 0;
+		ItemStack offBefore = consuming ? this.getItemInHand(InteractionHand.OFF_HAND).copy() : ItemStack.EMPTY;
+		FoodProperties food = offBefore.get(DataComponents.FOOD);
+		this.finishingConsumption = consuming;
+		try {
+			super.completeUsingItem();
+		} finally {
+			this.finishingConsumption = false;
+		}
+		if (!consuming) {
+			return;
+		}
+		int slot = this.consumptionReturnSlot;
+		this.consumptionReturnSlot = -1;
+		// A completed consumable always eats exactly one item (the
+		// equipment copy may have been re-synced mid-use, so the
+		// inventory copy is what carries the count).
+		ItemStack invOff = this.inventory.getItem(SLOT_OFFHAND);
+		invOff.shrink(1);
+		if (slot != SLOT_OFFHAND) {
+			ItemStack parked = this.inventory.getItem(slot);
+			this.inventory.setItem(SLOT_OFFHAND, parked);
+			this.inventory.setItem(slot, invOff);
+		} else {
+			this.inventory.setItem(SLOT_OFFHAND, invOff);
+		}
+		// Vanilla only applies food nutrition to players (spec 5B item 9).
+		if (food != null) {
+			this.foodData.applyConsumedFood(food);
+		}
+	}
+
+	/** Periodic GENERIC_EAT / GENERIC_DRINK + crumb particles (spec 5B item 9). */
+	private void playConsumeTickEffects() {
+		ItemStack stack = this.getUseItem();
+		Consumable consumable = stack.get(DataComponents.CONSUMABLE);
+		if (consumable == null) {
+			return;
+		}
+		consumable.sound().ifPresent(sound ->
+				this.playSound(sound.value(), 0.8F, (float) (0.8 + this.random.nextDouble() * 0.4)));
+		if (consumable.hasConsumeParticles() && this.level() instanceof ServerLevel serverLevel) {
+			serverLevel.sendParticles(new ItemParticleOption(ParticleTypes.ITEM, stack),
+					this.getX(), this.getY(0.6D), this.getZ(), 3, 0.15D, 0.2D, 0.15D, 0.02D);
+		}
 	}
 
 	/** Server-side hunger state (spec item 9). */
@@ -615,6 +792,9 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 				this.entityData.set(DATA_FOOD_LEVEL, this.foodData.getFoodLevel());
 				this.entityData.set(DATA_FOOD_SATURATION, this.foodData.getSaturation());
 				this.entityData.set(DATA_FOOD_EXHAUSTION, this.foodData.getExhaustion());
+				if (this.isConsuming() && this.tickCount % 4 == 0) {
+					this.playConsumeTickEffects();
+				}
 				this.pickupGroundItems();
 				this.locomotion.tick(this);
 				this.debugTracker.finalizeTick(this);

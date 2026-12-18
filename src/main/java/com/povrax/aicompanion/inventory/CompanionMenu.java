@@ -34,7 +34,8 @@ public class CompanionMenu extends AbstractContainerMenu {
 	/** First player main-inventory slot index (after the companion slots). */
 	private static final int PLAYER_MAIN_START = COMPANION_SLOT_COUNT;
 	/** Top of the player 9 x 3 grid inside the screen (spec 3B item 3). */
-	private static final int PLAYER_INVENTORY_TOP = 150;
+	/** Phase 5 (spec 5A item 5): player grid top — hotbar lands at y=172. */
+	private static final int PLAYER_INVENTORY_TOP = 114;
 	/** Screen-opening payload: the companion's entity id (spec item 8). */
 	public record Data(int entityId) {
 		public static final StreamCodec<RegistryFriendlyByteBuf, Data> STREAM_CODEC = StreamCodec.composite(
@@ -80,7 +81,7 @@ public class CompanionMenu extends AbstractContainerMenu {
 				for (int column = 0; column < 9; column++) {
 					int slot = row * 9 + column;
 					this.addSlot(new Slot(companion.getInventory(), slot,
-							120 + column * 18, 10 + row * 18, Slot.Section.CONTAINER));
+							120 + column * 18, 14 + row * 18, Slot.Section.CONTAINER));
 				}
 			}
 		}
