@@ -1608,7 +1608,7 @@ public class CompanionCombatGoal extends Goal {
 	}
 
 	/** True for Harming / Poison / Slowness / Weakness splash or lingering potions. */
-	private static boolean isOffensivePotion(ItemStack stack) {
+	public static boolean isOffensivePotion(ItemStack stack) {
 		String id = potionId(stack);
 		return id.contains("harming") || id.contains("poison")
 				|| id.contains("slowness") || id.contains("weakness");
@@ -1623,7 +1623,7 @@ public class CompanionCombatGoal extends Goal {
 	 * {@code vy = (h + 0.5 * g * t^2) / t}. Returns {@code null} when the
 	 * target sits directly underneath (no horizontal direction to build).
 	 */
-	private static Vec3 ballisticVelocity(Vec3 from, Vec3 to, double horizontalSpeed) {
+	public static Vec3 ballisticVelocity(Vec3 from, Vec3 to, double horizontalSpeed) {
 		double dx = to.x - from.x;
 		double dz = to.z - from.z;
 		double horizontal = Math.sqrt(dx * dx + dz * dz);
