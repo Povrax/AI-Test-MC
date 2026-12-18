@@ -674,15 +674,16 @@ public class CompanionCombatGoal extends Goal {
 
 	private void tickFlee(LivingEntity target, boolean creeperThreat, CompanionDebugTracker tracker, int tick) {
 		if (tick % 10 == 0) {
+			Vec3 vel = this.companion.getDeltaMovement();
 			System.out.println("[flee-debug] tick=" + tick
 					+ " dist=" + String.format("%.2f", this.companion.distanceTo(target))
 					+ " nav=" + this.companion.getNavigation().isInProgress()
-					+ " navDone=" + this.companion.getNavigation().isDone()
+					+ " speed=" + String.format("%.3f", Math.hypot(vel.x, vel.z))
+					+ " shift=" + this.companion.isShiftKeyDown()
 					+ " consuming=" + this.companion.isConsuming()
 					+ " using=" + this.companion.isUsingItem()
 					+ " blocking=" + this.companion.isBlocking()
 					+ " sprint=" + this.companion.isSprinting()
-					+ " onGround=" + this.companion.onGround()
 					+ " pos=" + this.companion.blockPosition().toShortString());
 		}
 		tracker.setSpeedMode("sprint");
@@ -716,7 +717,10 @@ public class CompanionCombatGoal extends Goal {
 			for (double range : ranges) {
 				BlockPos destination = origin.offset(
 						(int) Math.round(escapeDir.x * range), 0, (int) Math.round(escapeDir.z * range));
-					if (this.companion.getNavigation().moveTo(destination.getX(), destination.getY(), destination.getZ(), FLEE_SPEED)) {
+					boolean moved = this.companion.getNavigation().moveTo(destination.getX(), destination.getY(), destination.getZ(), FLEE_SPEED);
+				System.out.println("[flee-debug] repath tick=" + tick + " dest=" + destination.toShortString()
+						+ " ok=" + moved + " from=" + origin.toShortString());
+				if (moved) {
 					reached = true;
 					if (tick - this.lastModeRecordTick >= MODE_RECORD_INTERVAL) {
 						this.lastModeRecordTick = tick;
