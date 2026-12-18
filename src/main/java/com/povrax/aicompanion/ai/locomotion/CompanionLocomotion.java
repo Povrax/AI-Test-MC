@@ -1,0 +1,578 @@
+package com.povrax.aicompanion.ai.locomotion;
+
+import com.povrax.aicompanion.AICompanion;
+import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
+import com.povrax.aicompanion.entity.CompanionEntity;
+
+import net.minecraft.core.BlockPos;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.phys.Vec3;
+
+/**
+ * Post-tick locomotion controller: runs after goals and physics each server
+ * tick and adds the parkour layer on top of vanilla pathfinding.
+ *
+ * <ul>
+ *   <li><b>Gap jumping</b> — scans 1–4 blocks ahead for gaps or hazardous floors
+ *       (lava, cactus, void) and launches a momentum jump across when the
+ *       landing is safe.</li>
+ *   <li><b>Air boost</b> — re-applies the jump heading while airborne so the
+ *       arc clears the gap even though navigation keeps steering.</li>
+ *   <li><b>Narrow bridge traversal</b> — detects one-block paths over danger,
+ *       slows the companion down and nudges it toward the block centre.</li>
+ *   <li><b>Hazard sampling</b> — periodically scores the surroundings into the
+ *       debug tracker for the HUD and dump.</li>
+ * </ul>
+ *
+ * <p>Horizontal impulses survive between ticks because vanilla {@code MoveControl}
+ * only drives the {@code xx/z} input fields — it never overwrites the delta
+ * movement directly.
+ */
+public final class CompanionLocomotion {
+	/**
+	 * Launch speeds scaled to the gap being cleared. A single 0.40 value
+	 * overshot one-block gaps and floating step-up blocks, so each gap class
+	 * gets its own speed: 1 block 0.24, 2 blocks 0.32, 3 blocks 0.40 (the
+	 * three-block value clears cleanly through the engine's 0.91 per-tick
+	 * air drag), and +1 step-up hops 0.22 with no boost and no brake.
+	 */
+	public static final double JUMP_SPEED_GAP_1 = 0.24;
+	public static final double JUMP_SPEED_GAP_2 = 0.32;
+	public static final double JUMP_SPEED_GAP_3 = 0.40;
+	public static final double JUMP_SPEED_STEP_UP = 0.22;
+	private static final double JUMP_POWER = 0.46;
+	/**
+	 * Ascending gap jumps (rise >= 1 onto a platform) need more vertical
+	 * impulse than a flat gap (spec item 3): 0.52 clears the +1 landing
+	 * where 0.46 does not, with a 0.32 horizontal floor.
+	 */
+	public static final double ASCENDING_JUMP_POWER = 0.52;
+	public static final double MIN_ASCENDING_SPEED = 0.32;
+	/**
+	 * Air-boost duration scaled to the gap (spec item 2): a 1-block jump
+	 * gets 5 boost ticks so it can never stretch into a 2-block jump,
+	 * 2 blocks → 10, 3 blocks → 14.
+	 */
+	public static final int AIR_BOOST_TICKS_GAP_1 = 5;
+	public static final int AIR_BOOST_TICKS_GAP_2 = 10;
+	public static final int AIR_BOOST_TICKS_GAP_3 = 14;
+	private static final int JUMP_COOLDOWN_TICKS = 16;
+	/** Long cooldown after the wall-loop guard fires (two stuck jumps). */
+	private static final int STUCK_JUMP_COOLDOWN_TICKS = 40;
+	private static final int HAZARD_SCAN_INTERVAL = 10;
+	private static final double AIR_BOOST_MIN_SPEED = 0.28;
+
+	/** Launch speed for a gap of {@code gapLength} blocks (clamped to 1..3). */
+	public static double jumpSpeedFor(int gapLength) {
+		if (gapLength <= 1) {
+			return JUMP_SPEED_GAP_1;
+		}
+		if (gapLength == 2) {
+			return JUMP_SPEED_GAP_2;
+		}
+		return JUMP_SPEED_GAP_3;
+	}
+
+	/**
+	 * Air-boost ticks for a gap jump of {@code gapLength} blocks (spec item 2):
+	 * 5 / 10 / 14 for gaps 1 / 2 / 3 — a one-block jump stays a one-block
+	 * jump instead of being inflated by a long boost.
+	 */
+	public static int airBoostTicksFor(int gapLength) {
+		if (gapLength <= 1) {
+			return AIR_BOOST_TICKS_GAP_1;
+		}
+		if (gapLength == 2) {
+			return AIR_BOOST_TICKS_GAP_2;
+		}
+		return AIR_BOOST_TICKS_GAP_3;
+	}
+
+	/**
+	 * Gap length implied by a jump node's centre distance: straight jumps
+	 * span (gap + 1) blocks, diagonal ones √2 × (gap + 1). The thresholds sit
+	 * between those families with margin for where the companion stands
+	 * inside the takeoff block (never undershoots a three-block gap).
+	 */
+	public static int estimateGapLength(double centreDistance) {
+		if (centreDistance <= 2.5) {
+			return 1;
+		}
+		return centreDistance <= 3.4 ? 2 : 3;
+	}
+
+	/**
+	 * The landing brake belongs to real gap jumps only: braking on a 0-block
+	 * step-up hop dumps momentum into a crawl and drags the companion
+	 * backward off ledges. Only gaps of at least one block brake.
+	 */
+	public static boolean landingBrakeApplies(int gapLength) {
+		return gapLength >= 1;
+	}
+
+	private int airBoostTicks = 0;
+	private int jumpCooldown = 0;
+	private int hazardScanCooldown = 0;
+	private int lastWaterRecord = -1000;
+	private int lastBrakeRecord = -1000;
+	/** True while a low-oxygen ascent is running until air reaches 240 (spec item 4). */
+	private boolean surfacingForAir = false;
+	private int landingWaitTicks = 0;
+	private Vec3 boostHeading = Vec3.ZERO;
+	private boolean wasNarrow = false;
+	private boolean awaitingLanding = false;
+	private boolean leftGroundAfterLaunch = false;
+	/** True only for real gap jumps — step-up hops land without braking. */
+	private boolean brakeOnLanding = true;
+	/** Air-boost floor for the current launch (never above its launch speed). */
+	private double boostFloor = AIR_BOOST_MIN_SPEED;
+	/** Takeoff block and height of the previous launch (wall-loop guard). */
+	private BlockPos lastJumpBlock;
+	private double lastJumpY;
+	/** Consecutive launches from the same block without any Y-progress. */
+	private int stuckJumpCount;
+
+	public void tick(CompanionEntity companion) {
+		try {
+			if (!companion.isAlive() || companion.isOrderedToSit()) {
+				this.airBoostTicks = 0;
+				this.wasNarrow = false;
+				this.awaitingLanding = false;
+				if (companion.isAlive()) {
+					// Ordered to sit: drop the auto-sneak shift key only —
+					// the entity's own applyEmotePose() owns the SITTING
+					// pose and must not be overridden here.
+					companion.setShiftKeyDown(false);
+				}
+				return;
+			}
+
+			CompanionDebugTracker tracker = companion.getDebugTracker();
+			int tick = companion.tickCount;
+
+			this.maintainAirBoost(companion);
+
+			if (this.jumpCooldown > 0) {
+				this.jumpCooldown--;
+			}
+
+			this.assistWater(companion, tracker, tick);
+			this.applyHazardBrake(companion, tracker, tick);
+
+			Vec3 motion = companion.getDeltaMovement();
+			double horizontalSpeed = Math.sqrt(motion.x * motion.x + motion.z * motion.z);
+			boolean moving = companion.getNavigation().isInProgress() || horizontalSpeed > 0.06;
+
+			// Hunger (spec item 9): sprinting on the ground burns exhaustion.
+			if (companion.isSprinting() && companion.onGround()) {
+				companion.getFoodData().addExhaustion(0.03F);
+			}
+
+			// Phase 5 (spec 5B item 9): vanilla 0.2x move slowdown while a
+			// food/potion consumption runs in the off hand. Both the input
+			// fields and the horizontal delta are scaled once per tick —
+			// they are re-generated every tick, so this never compounds.
+			if (companion.isConsuming()) {
+				companion.xxa *= 0.2F;
+				companion.zza *= 0.2F;
+				Vec3 slowed = companion.getDeltaMovement();
+				companion.setDeltaMovement(slowed.x * 0.2D, slowed.y, slowed.z * 0.2D);
+			}
+
+			this.updateAutoSneak(companion, motion, horizontalSpeed);
+
+			if (companion.onGround() && this.jumpCooldown == 0 && this.airBoostTicks == 0
+					&& !this.awaitingLanding && moving && !companion.isParkourThreatened()) {
+				Vec3 heading = pickHeading(companion, motion, horizontalSpeed);
+				BlockPos feet = companion.blockPosition();
+
+				HazardScanner.GapResult gap = HazardScanner.scanGap(companion.level(), feet, heading);
+				if (gap.jump()) {
+					if (landingBrakeApplies(gap.gapLength())) {
+						// Aim straight at the landing block's centre (x+0.5,
+						// z+0.5): diagonal approaches must not keep their
+						// raw motion heading and miss the landing column.
+						this.launch(companion,
+								headingTowardLanding(companion, gap.landing(), heading),
+								gap.gapLength());
+						tracker.record(tick, "parkour",
+								"gap jump (" + gap.gapLength() + " blocks) -> " + gap.landing().toShortString());
+					} else {
+						// +1 step-up: aim straight at the ledge centre (kills
+						// lateral strafe velocity) — no boost, no landing brake.
+						this.launchStepUp(companion, headingTowardLanding(companion, gap.landing(), heading));
+						tracker.record(tick, "parkour", "step-up hop -> " + gap.landing().toShortString());
+					}
+				} else if (HazardScanner.isNarrowPath(companion.level(), feet, heading)) {
+					this.balanceOnNarrowPath(companion, motion, tracker, tick);
+				} else if (this.wasNarrow) {
+					this.wasNarrow = false;
+				}
+			}
+
+			if (--this.hazardScanCooldown <= 0) {
+				this.hazardScanCooldown = HAZARD_SCAN_INTERVAL;
+				double score = HazardScanner.scoreArea(companion.level(), companion.blockPosition(), 2);
+				tracker.setHazardScore((float) score);
+			}
+		} catch (Exception error) {
+			companion.getDebugTracker().recordError(companion.tickCount, error);
+			AICompanion.LOGGER.error("Companion locomotion tick failed", error);
+		}
+	}
+
+	/**
+	 * Keeps the parkour momentum alive while airborne and applies the landing
+	 * brake on real gap jumps: on the first grounded tick after a gap launch,
+	 * horizontal velocity is damped to 0.2× so the companion does not
+	 * overshoot the landing block. +1 step-up hops are exempt (see
+	 * {@link #landingBrakeApplies(int)}) — they must keep their momentum.
+	 */
+	private void maintainAirBoost(CompanionEntity companion) {
+		if (this.awaitingLanding) {
+			if (companion.onGround()) {
+				if (this.leftGroundAfterLaunch) {
+					if (this.brakeOnLanding) {
+						Vec3 motion = companion.getDeltaMovement();
+						companion.setDeltaMovement(motion.x * 0.2, motion.y, motion.z * 0.2);
+						companion.syncMotion();
+						companion.getDebugTracker().record(companion.tickCount, "parkour", "landing brake (0.2x)");
+					}
+					this.awaitingLanding = false;
+					this.landingWaitTicks = 0;
+					this.airBoostTicks = 0;
+					this.brakeOnLanding = true;
+					return;
+				}
+				// Launch has not left the ground yet: keep waiting, but give up
+				// after a few ticks so a blocked launch cannot wedge the layer.
+				if (++this.landingWaitTicks > 10) {
+					this.awaitingLanding = false;
+					this.landingWaitTicks = 0;
+					this.airBoostTicks = 0;
+				}
+			} else {
+				this.leftGroundAfterLaunch = true;
+				this.landingWaitTicks = 0;
+			}
+		}
+		if (this.airBoostTicks <= 0) {
+			return;
+		}
+		if (companion.onGround()) {
+			this.airBoostTicks = 0;
+			return;
+		}
+		this.airBoostTicks--;
+		Vec3 motion = companion.getDeltaMovement();
+		double speed = Math.max(this.boostFloor, Math.sqrt(motion.x * motion.x + motion.z * motion.z));
+		companion.setDeltaMovement(this.boostHeading.x * speed, motion.y, this.boostHeading.z * speed);
+		companion.syncMotion();
+	}
+
+	/** True when a parkour hop can be launched right now. */
+	public boolean canLaunch() {
+		return !this.awaitingLanding && this.jumpCooldown <= 0 && this.airBoostTicks <= 0;
+	}
+
+	/**
+	 * Launches a momentum gap-jump along {@code heading} with the speed
+	 * scaled to {@code gapLength}; arms the landing brake.
+	 */
+	public void launch(CompanionEntity companion, Vec3 heading, int gapLength) {
+		this.launch(companion, heading, gapLength, false);
+	}
+
+	/**
+	 * Ascending gap jump (spec item 3): a jump that rises onto a platform
+	 * launches with ASCENDING_JUMP_POWER vertically and at least
+	 * MIN_ASCENDING_SPEED of horizontal impulse.
+	 */
+	public void launch(CompanionEntity companion, Vec3 heading, int gapLength, boolean ascending) {
+		double speed = jumpSpeedFor(gapLength);
+		if (ascending) {
+			speed = Math.max(speed, MIN_ASCENDING_SPEED);
+		}
+		this.doLaunch(companion, heading, speed, gapLength, true,
+				ascending ? ASCENDING_JUMP_POWER : JUMP_POWER);
+	}
+
+	/**
+	 * Launches a +1 step-up hop along {@code heading}: no air boost and no
+	 * landing brake, so momentum survives onto the ledge. The caller aims the
+	 * heading straight at the ledge, which cancels lateral strafe velocity.
+	 */
+	public void launchStepUp(CompanionEntity companion, Vec3 heading) {
+		this.doLaunch(companion, heading, JUMP_SPEED_STEP_UP, 0, false, JUMP_POWER);
+	}
+
+	private void doLaunch(CompanionEntity companion, Vec3 heading, double launchSpeed, int gapLength,
+			boolean gapJump, double verticalPower) {
+		companion.setDeltaMovement(heading.x * launchSpeed, verticalPower, heading.z * launchSpeed);
+		companion.syncMotion();
+		this.boostHeading = new Vec3(heading.x, 0.0, heading.z);
+		// The boost never floors above this launch's own speed: a 0.24
+		// one-block jump must not be inflated back to the old 0.28 minimum.
+		this.boostFloor = Math.min(AIR_BOOST_MIN_SPEED, launchSpeed);
+		this.airBoostTicks = gapJump ? airBoostTicksFor(gapLength) : 0;
+		this.jumpCooldown = JUMP_COOLDOWN_TICKS;
+		this.awaitingLanding = true;
+		this.brakeOnLanding = gapJump;
+		this.leftGroundAfterLaunch = false;
+		this.landingWaitTicks = 0;
+		// Hunger (spec item 9): every jump burns a little exhaustion.
+		companion.getFoodData().addExhaustion(0.2F);
+		this.noteJumpAttempt(companion);
+	}
+
+	/**
+	 * Wall-loop guard: a second launch from the same block without any
+	 * Y-progress means the companion is bouncing against an obstacle it
+	 * cannot clear. Arm the long cooldown, drop the active route (and the
+	 * planner retry window) so vanilla pathing gets a turn instead of the
+	 * companion looping the same doomed jump forever.
+	 */
+	private void noteJumpAttempt(CompanionEntity companion) {
+		BlockPos block = companion.blockPosition();
+		double y = companion.getY();
+		if (block.equals(this.lastJumpBlock) && y <= this.lastJumpY + 0.5) {
+			this.stuckJumpCount++;
+		} else {
+			this.stuckJumpCount = 1;
+		}
+		this.lastJumpBlock = block;
+		this.lastJumpY = y;
+		if (this.stuckJumpCount >= 2) {
+			this.stuckJumpCount = 0;
+			this.jumpCooldown = STUCK_JUMP_COOLDOWN_TICKS;
+			companion.setParkourRoute(null);
+			companion.setParkourRetryUntil(companion.tickCount + STUCK_JUMP_COOLDOWN_TICKS);
+			companion.getDebugTracker().record(companion.tickCount, "parkour",
+					"jump loop broken at " + block.toShortString() + " (no Y progress)");
+		}
+	}
+
+	/**
+	 * Water assists: dive toward a submerged target, and jump upward out of the
+	 * water when colliding with land while swimming toward the target/owner.
+	 */
+	private void assistWater(CompanionEntity companion, CompanionDebugTracker tracker, int tick) {
+		if (!companion.isInWater()) {
+			this.surfacingForAir = false;
+		}
+		// Low-oxygen ascent (spec item 4): cancel the dive and swim up at
+		// the vanilla vertical swim cap (0.14) until air is back to 240.
+		if (WaterAssist.shouldAscendForAir(companion.isInWater(), companion.getAirSupply(), this.surfacingForAir)) {
+			this.surfacingForAir = !WaterAssist.airRestored(companion.getAirSupply());
+			Vec3 breathMotion = companion.getDeltaMovement();
+			companion.setDeltaMovement(breathMotion.x, WaterAssist.SURFACE_ASCENT_SPEED, breathMotion.z);
+			companion.syncMotion();
+			if (tick - this.lastWaterRecord >= 20) {
+				this.lastWaterRecord = tick;
+				tracker.record(tick, "water",
+						"low oxygen — surfacing (vy 0.14, air " + companion.getAirSupply() + ")");
+			}
+			return;
+		}
+		LivingEntity target = companion.getTarget();
+		if (target != null && target.isUnderWater() && companion.isInWater()) {
+			Vec3 dive = WaterAssist.diveVelocity(companion.position(), target.position());
+			if (dive.lengthSqr() > 1.0E-6) {
+				companion.setDeltaMovement(dive);
+				companion.syncMotion();
+				if (tick - this.lastWaterRecord >= 20) {
+					this.lastWaterRecord = tick;
+					tracker.record(tick, "water", "diving toward submerged target");
+				}
+			}
+		}
+		boolean hasDestination = target != null
+				|| (companion.getOwner() != null && companion.distanceTo(companion.getOwner()) < 24.0);
+		if (WaterAssist.shouldClimb(companion.isInWater(), companion.horizontalCollision, hasDestination)) {
+			Vec3 motion = companion.getDeltaMovement();
+			companion.setDeltaMovement(motion.x, WaterAssist.SHORE_CLIMB_POWER, motion.z);
+			companion.syncMotion();
+			if (tick - this.lastWaterRecord >= 20) {
+				this.lastWaterRecord = tick;
+				tracker.record(tick, "water", "shore climb (0.42 Y)");
+			}
+		}
+	}
+
+	/**
+	 * Lava/fire edge brake (spec item 3): when the current velocity projects
+	 * into a {@code LAVA}/{@code FIRE} block within 0.6 blocks ahead and the
+	 * companion is not inside a hazard corridor, the horizontal velocity is
+	 * damped to ×0.1 and whatever still points at the hazard face is zeroed
+	 * out. This stops food-tempted walks (and careless strolls) from stepping
+	 * into the danger block.
+	 */
+	private void applyHazardBrake(CompanionEntity companion, CompanionDebugTracker tracker, int tick) {
+		Vec3 velocity = companion.getDeltaMovement();
+		double horizontal = Math.sqrt(velocity.x * velocity.x + velocity.z * velocity.z);
+		if (horizontal < 1.0E-4) {
+			return;
+		}
+		double dirX = velocity.x / horizontal;
+		double dirZ = velocity.z / horizontal;
+		BlockPos probe = BlockPos.containing(
+				companion.getX() + dirX * 0.6,
+				companion.getY() + 0.1,
+				companion.getZ() + dirZ * 0.6);
+		boolean hazardAhead = HazardScanner.isHazardBlock(companion.level().getBlockState(probe))
+				|| HazardScanner.isHazardBlock(companion.level().getBlockState(probe.above()));
+		if (!hazardAhead) {
+			return;
+		}
+		if (HazardScanner.isHazardCorridor(companion.level(), companion.blockPosition())) {
+			// Confined corridors are handled by the balance/repulsion layer.
+			return;
+		}
+		companion.setDeltaMovement(dampTowardHazard(velocity, dirX, dirZ));
+		companion.syncMotion();
+		if (tick - this.lastBrakeRecord >= 10) {
+			this.lastBrakeRecord = tick;
+			tracker.record(tick, "hazard", "lava/fire edge brake (0.1x)");
+		}
+	}
+
+	/**
+	 * Pure brake math (spec item 3): ×0.1 horizontal damp plus removal of
+	 * the component that still points into the hazard face. Exposed so game
+	 * tests can pin the behaviour without a live hazard scan.
+	 */
+	public static Vec3 dampTowardHazard(Vec3 velocity, double faceDirX, double faceDirZ) {
+		double x = velocity.x * 0.1;
+		double z = velocity.z * 0.1;
+		double forward = x * faceDirX + z * faceDirZ;
+		if (forward > 0.0) {
+			x -= faceDirX * forward;
+			z -= faceDirZ * forward;
+		}
+		return new Vec3(x, velocity.y, z);
+	}
+
+	/** Slows the companion and steers it to the centre of a one-block path. */
+	private void balanceOnNarrowPath(CompanionEntity companion, Vec3 motion, CompanionDebugTracker tracker, int tick) {
+		if (!this.wasNarrow) {
+			this.wasNarrow = true;
+			tracker.record(tick, "path", "narrow path — balancing to centre");
+		}
+		BlockPos floor = companion.blockPosition().below();
+		double centerX = floor.getX() + 0.5;
+		double centerZ = floor.getZ() + 0.5;
+		double nudgeX = clamp(centerX - companion.getX(), -0.08, 0.08);
+		double nudgeZ = clamp(centerZ - companion.getZ(), -0.08, 0.08);
+		// Bridge mode: damp horizontal speed to 0.65x (a gentle hold, not a
+		// crawl) and hug the centre line. Hazard corridors bypass the
+		// damping (spec item 1): the centre-line nudge still applies, but
+		// 1-block corridor routing must never be slowed by bridge mode.
+		double damp = HazardScanner.isHazardCorridor(companion.level(), companion.blockPosition())
+				? 1.0 : 0.65;
+		companion.setDeltaMovement(motion.x * damp + nudgeX, motion.y, motion.z * damp + nudgeZ);
+		companion.syncMotion();
+	}
+
+	/**
+	 * Player-style auto-sneak: hold the shift key while traversing a narrow
+	 * bridge or standing on a hazard edge (inside the hard buffer), release
+	 * it otherwise. Only the key is touched here — the entity's own
+	 * applyEmotePose() turns it into Pose.CROUCHING so sitting and emote
+	 * poses always win, and the key syncs to the client for the render-state
+	 * {@code crouching} flag. Mid-hop the current state is kept; the next
+	 * grounded tick recomputes.
+	 */
+	private void updateAutoSneak(CompanionEntity companion, Vec3 motion, double horizontalSpeed) {
+		if (!companion.onGround()) {
+			return;
+		}
+		BlockPos feet = companion.blockPosition();
+		Vec3 heading = pickHeading(companion, motion, horizontalSpeed);
+		boolean narrow = HazardScanner.isNarrowPath(companion.level(), feet, heading);
+		boolean hazardEdge = HazardScanner.isWithinHazardBuffer(companion.level(), feet);
+		companion.setShiftKeyDown(narrow || hazardEdge);
+	}
+
+	/**
+	 * Horizontal unit vector pointing at the centre of the hop's landing
+	 * column. Used for step-up hops so the launch straightens onto the ledge
+	 * and carries no lateral (strafe) velocity component.
+	 */
+	private static Vec3 headingTowardLanding(CompanionEntity companion, BlockPos landing, Vec3 fallback) {
+		double dx = landing.getX() + 0.5 - companion.getX();
+		double dz = landing.getZ() + 0.5 - companion.getZ();
+		double length = Math.sqrt(dx * dx + dz * dz);
+		if (length < 1.0E-4) {
+			double fallbackLength = Math.sqrt(fallback.x * fallback.x + fallback.z * fallback.z);
+			return fallbackLength < 1.0E-4 ? new Vec3(0.0, 0.0, 0.0)
+					: new Vec3(fallback.x / fallbackLength, 0.0, fallback.z / fallbackLength);
+		}
+		return new Vec3(dx / length, 0.0, dz / length);
+	}
+
+	// ------------------------------------------------------------------
+	// Phase 5 (spec 5B item 8): sprint + jump bhop chain
+	// ------------------------------------------------------------------
+
+	/**
+	 * Grounded 0.42-style bhop with hazard gates (spec 5B item 8): refuses
+	 * the hop when the headroom, the landing column, the floor or the
+	 * vertical below are unsafe (never lava / never the void). Returns true
+	 * when the vertical impulse was applied.
+	 */
+	public static boolean tryBhop(CompanionEntity companion, double power) {
+		if (!companion.onGround() || companion.getDeltaMovement().y > 0.01D) {
+			return false;
+		}
+		Vec3 motion = companion.getDeltaMovement();
+		Vec3 heading;
+		if (motion.x * motion.x + motion.z * motion.z > 0.0025D) {
+			heading = new Vec3(motion.x, 0.0D, motion.z).normalize();
+		} else {
+			Vec3 look = companion.getLookAngle();
+			double horizontal = Math.sqrt(look.x * look.x + look.z * look.z);
+			if (horizontal < 0.05D) {
+				return false;
+			}
+			heading = new Vec3(look.x, 0.0D, look.z).normalize();
+		}
+		BlockPos feet = companion.blockPosition();
+		BlockPos ahead = feet.offset((int) Math.round(heading.x), 0, (int) Math.round(heading.z));
+		BlockPos landing = feet.offset((int) Math.round(heading.x * 2.0D), 0, (int) Math.round(heading.z * 2.0D));
+		var level = companion.level();
+		// Headroom at take-off + above the landing column.
+		if (!HazardScanner.isPassable(level, feet.above()) || !HazardScanner.isPassable(level, ahead.above())) {
+			return false;
+		}
+		if (!HazardScanner.isPassable(level, landing) || !HazardScanner.isPassable(level, landing.above())) {
+			return false;
+		}
+		// Safe floor + no void drop + never hop into buffered hazard (lava).
+		if (!HazardScanner.isSafeFloor(level, landing.below())
+				|| HazardScanner.isVoidBelow(level, landing, 3)
+				|| HazardScanner.isBufferedHazardBlock(level.getBlockState(landing))) {
+			return false;
+		}
+		companion.setDeltaMovement(motion.x, power, motion.z);
+		companion.syncMotion();
+		return true;
+	}
+
+	/** Heading for scans: current movement, falling back to the look direction. */
+	private static Vec3 pickHeading(CompanionEntity companion, Vec3 motion, double horizontalSpeed) {
+		if (horizontalSpeed > 0.05) {
+			return new Vec3(motion.x, 0.0, motion.z).normalize();
+		}
+		Vec3 look = companion.getLookAngle();
+		double lookHorizontal = Math.sqrt(look.x * look.x + look.z * look.z);
+		if (lookHorizontal > 0.05) {
+			return new Vec3(look.x, 0.0, look.z).normalize();
+		}
+		double yawRadians = Math.toRadians(companion.getYRot());
+		return new Vec3(-Math.sin(yawRadians), 0.0, Math.cos(yawRadians));
+	}
+
+	private static double clamp(double value, double min, double max) {
+		return Math.max(min, Math.min(max, value));
+	}
+}

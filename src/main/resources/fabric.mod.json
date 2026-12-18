@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "aicompanion",
+  "version": "${version}",
+  "name": "AI Companion",
+  "description": "A tameable, expressive companion that chats with you, reacts with body language, follows you around and can be driven by voice, chat or the /companion command.",
+  "authors": [
+    "Povrax"
+  ],
+  "contact": {},
+  "license": "CC0-1.0",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "com.povrax.aicompanion.AICompanion"
+    ],
+    "client": [
+      "com.povrax.aicompanion.client.AICompanionClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~26.4",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}

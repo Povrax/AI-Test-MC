@@ -1,0 +1,12 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "ingredients": [
+    "minecraft:egg",
+    "minecraft:cookie",
+    "minecraft:gold_nugget"
+  ],
+  "result": {
+    "id": "aicompanion:companion_spawn_egg",
+    "count": 1
+  }
+}

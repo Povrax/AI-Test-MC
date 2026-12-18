@@ -1,0 +1,48 @@
+{
+  "entity.aicompanion.companion": "Companion",
+  "item.aicompanion.companion_spawn_egg": "Companion Spawn Egg",
+
+  "companion.aicompanion.no_companion": "You have no companion nearby.",
+  "companion.aicompanion.summoned": "Summoned %s!",
+  "companion.aicompanion.summon_failed": "Could not summon a companion.",
+  "companion.aicompanion.unknown_emote": "Unknown emote: %s",
+  "companion.aicompanion.unknown_personality": "Unknown personality: %s",
+  "companion.aicompanion.emote": "%s is now %s!",
+  "companion.aicompanion.personality": "%s is now %s!",
+  "companion.aicompanion.come": "%s is on the way!",
+  "companion.aicompanion.sit": "%s sits down.",
+  "companion.aicompanion.status": "%s — %s, %s, health %s, %s blocks away.",
+  "companion.aicompanion.debug_dump": "Debug dump written to %s (%s decisions, %s errors).",
+  "companion.aicompanion.debug_dump_failed": "Could not write debug dump: %s",
+  "companion.aicompanion.test_cookie": "Test cookie ready — drop it within 32 blocks to send your companion parkouring!",
+  "companion.aicompanion.test_cookie_full": "Inventory full — no test cookie for you.",
+
+  "companion.aicompanion.toast.voice.title": "Companion Voice",
+  "companion.aicompanion.toast.voice.listening": "Listening... release the key to talk.",
+  "companion.aicompanion.toast.voice.error": "Voice input failed: %s",
+  "companion.aicompanion.toast.reply.title": "%s says",
+
+  "personality.aicompanion.cheerful": "Cheerful",
+  "personality.aicompanion.grumpy": "Grumpy",
+  "personality.aicompanion.calm": "Calm",
+  "personality.aicompanion.plucky": "Plucky",
+
+  "aicompanion.config.title": "AI Companion Settings",
+  "aicompanion.config.general": "General",
+  "aicompanion.config.voice": "Voice",
+  "aicompanion.config.showHud": "Show Status Card",
+  "aicompanion.config.showHudReply": "Show Reply Line",
+  "aicompanion.config.voiceFeedbackToasts": "Voice Feedback Toasts",
+  "aicompanion.config.voiceLanguage": "Voice Language",
+  "aicompanion.config.voiceLanguage.tooltip": "Language of the offline speech recognition model.",
+  "aicompanion.config.language.en_us": "English (US)",
+  "aicompanion.config.language.es": "Spanish",
+  "aicompanion.config.language.de": "German",
+  "aicompanion.config.language.fr": "French",
+  "aicompanion.config.language.ja": "Japanese",
+
+  "key.aicompanion.voice": "Push to Talk (Companion)",
+  "key.aicompanion.config": "Companion Settings",
+  "key.aicompanion.debug": "Toggle Companion Debug HUD",
+  "key.category.aicompanion.main": "AI Companion"
+}
