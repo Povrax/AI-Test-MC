@@ -214,20 +214,28 @@ public class CompanionPolishGameTest {
 		// arc has not yet dropped it onto the floor when we look — a shot
 		// from y=2 lands inside six ticks, long before the shield pass
 		// ever runs. From y=4 it is still inbound at t25.
-		AbstractArrow arrow = helper.spawn(EntityTypes.ARROW, new BlockPos(6, 4, 4));
+		AbstractArrow[] volley = new AbstractArrow[1];
 		helper.runAfterDelay(16, () -> {
-			arrow.shoot(-1.0D, 0.15D, 0.0D, 0.35F, 0.0F);
+			// Spawn AND launch together: an arrow parked at tick 0 has
+			// already fallen onto the floor and set inGround by the time
+			// the shot is taken, so shoot() only records a velocity the
+			// body never acts on.
+			volley[0] = helper.spawn(EntityTypes.ARROW, new BlockPos(6, 4, 4));
+			volley[0].shoot(-1.0D, 0.15D, 0.0D, 0.35F, 0.0F);
 		});
 
 		helper.runAfterDelay(25, () -> {
 			String tail = companion.getDebugTracker().tailText(400);
+			AbstractArrow shot = volley[0];
 			int arrowsNearby = helper.getLevel().getEntitiesOfClass(AbstractArrow.class,
 					companion.getBoundingBox().inflate(16.0)).size();
 			helper.assertTrue(companion.isUsingItem(),
 					Component.literal("an arrow about to land must raise the shield (arrows in "
-							+ "range=" + arrowsNearby + ", arrow alive=" + arrow.isAlive()
-							+ ", at=" + arrow.blockPosition().toShortString()
-							+ ", vel=" + arrow.getDeltaMovement() + "), tail:\n" + tail));
+							+ "range=" + arrowsNearby + ", shot=" + (shot != null)
+							+ (shot != null ? ", alive=" + shot.isAlive()
+									+ ", at=" + shot.blockPosition().toShortString()
+									+ ", vel=" + shot.getDeltaMovement() : "")
+							+ "), tail:\n" + tail));
 			helper.assertTrue(tail.contains("arrow") || tail.contains("shield"),
 					Component.literal("the arrow read must be recorded, tail:\n" + tail));
 			helper.succeed();
