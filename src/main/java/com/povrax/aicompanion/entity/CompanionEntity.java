@@ -1331,17 +1331,21 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		AABB box = this.getBoundingBox().inflate(Math.max(PICKUP_RADIUS, 3.0D));
 		for (ThrownTrident trident : this.level().getEntitiesOfClass(ThrownTrident.class, box,
 				candidate -> candidate.isAlive() && candidate.getOwner() == this)) {
-			boolean returning = candidate.isNoPhysics();
-			boolean landed = candidate.isInGround();
+			boolean returning = trident.isNoPhysics();
+			boolean landed = trident.isInGround();
 			if (!returning && !(landed && !this.isCombatEngaged())) {
 				continue;
 			}
-			ItemStack stack = trident.getPickupItem();
+			// AbstractArrow#getPickupItem is protected — read the origin
+			// stack (public) and copy it, exactly as vanilla's pickup path
+			// would hand the item over.
+			ItemStack stack = trident.getPickupItemStackOrigin().copy();
 			if (stack.isEmpty()) {
 				continue;
 			}
+			int before = stack.getCount();
 			ItemStack leftover = this.inventory.addItem(stack);
-			int added = stack.getCount() - leftover.getCount();
+			int added = before - leftover.getCount();
 			if (added <= 0) {
 				continue;
 			}
