@@ -1241,7 +1241,30 @@ public class CompanionCombatGoal extends Goal {
 			for (double range : ranges) {
 				BlockPos destination = origin.offset(
 						(int) Math.round(escapeDir.x * range), 0, (int) Math.round(escapeDir.z * range));
-					if (this.companion.getNavigation().moveTo(destination.getX(), destination.getY(), destination.getZ(), FLEE_SPEED)) {
+				// Round-2 correction: the 6-block ring routinely runs OFF an
+				// 8-wide platform, and a path into mid-air either fails or
+				// ends somewhere unpredictable — which is how a "retreat"
+				// could stall or even drift back at the threat. Walk the ray
+				// back towards the origin until the column actually stands on
+				// solid ground, and path there instead.
+				BlockPos reachable = destination;
+				for (int step = 0; step < 12; step++) {
+					BlockPos floorBelow = reachable.below();
+					if (!this.companion.level().getBlockState(floorBelow)
+							.getCollisionShape(this.companion.level(), floorBelow).isEmpty()) {
+						break;
+					}
+					int dx = Integer.signum(origin.getX() - reachable.getX());
+					int dz = Integer.signum(origin.getZ() - reachable.getZ());
+					if (dx == 0 && dz == 0) {
+						break;
+					}
+					reachable = reachable.offset(dx, 0, dz);
+				}
+				if (reachable.equals(origin)) {
+					continue;
+				}
+				if (this.companion.getNavigation().moveTo(reachable.getX(), reachable.getY(), reachable.getZ(), FLEE_SPEED)) {
 					reached = true;
 					// Gate on the INTENDED escape distance (ranges[0]): the
 					// shorter fallbacks only exist because the far destination
@@ -1249,12 +1272,40 @@ public class CompanionCombatGoal extends Goal {
 					this.fleeDestinationDistance = ranges[0];
 					if (tick - this.lastModeRecordTick >= MODE_RECORD_INTERVAL) {
 						this.lastModeRecordTick = tick;
-						tracker.record(tick, "flee", "escape vector -> " + destination.toShortString());
+						tracker.record(tick, "flee", "escape vector -> " + reachable.toShortString());
 					}
 					break;
 				}
 			}
 			if (!reached) {
+				// Round-2 correction: on an 8-wide platform the 6-block ring
+				// always lands OFF the floor, so every range in the loop above
+				// targets mid-air and the 2-block breakout step can hang over
+				// the edge too — leaving the retreat rooted (or stepping back
+				// at the threat). Take ONE walkable block along the escape
+				// vector first; only when even that has no floor fall back to
+				// the 8-way sweep.
+				BlockPos near = origin.offset(
+						(int) Math.round(away.x), 0, (int) Math.round(away.z));
+				boolean stepped = false;
+				if (!near.equals(origin)) {
+					BlockPos below = near.below();
+					if (HazardScanner.isPassable(this.companion.level(), near)
+							&& HazardScanner.isPassable(this.companion.level(), near.above())
+							&& !this.companion.level().getBlockState(below)
+									.getCollisionShape(this.companion.level(), below).isEmpty()) {
+						this.companion.getNavigation().moveTo(
+								near.getX(), near.getY(), near.getZ(), FLEE_SPEED);
+						stepped = true;
+						if (tick - this.lastModeRecordTick >= MODE_RECORD_INTERVAL) {
+							this.lastModeRecordTick = tick;
+							tracker.record(tick, "flee", "escape step -> " + near.toShortString());
+						}
+					}
+				}
+				if (stepped) {
+					return;
+				}
 				// Phase 6 polish (spec 1.21.4 item 6): NEVER freeze when
 				// cornered. Sweep all 8 compass directions (0..315 degrees),
 				// keep the first 2-block step with a safe landing

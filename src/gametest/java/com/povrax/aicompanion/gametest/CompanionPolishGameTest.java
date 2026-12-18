@@ -875,7 +875,8 @@ public class CompanionPolishGameTest {
 		// Standing on the SECOND-to-last platform block: the old scan
 		// stopped at the solid block in front and missed the gap entirely.
 		HazardScanner.GapResult fromBehind = HazardScanner.scanGap(
-				helper.getLevel(), new BlockPos(1, 5, 4), new Vec3(1.0D, 0.0D, 0.0D));
+				helper.getLevel(), helper.absolutePos(new BlockPos(1, 5, 4)),
+				new Vec3(1.0D, 0.0D, 0.0D));
 		helper.assertTrue(fromBehind.jump(),
 				Component.literal("a 3-block gap must be seen from behind the lip, got " + fromBehind));
 		helper.assertTrue(fromBehind.gapLength() == 3,
@@ -888,7 +889,8 @@ public class CompanionPolishGameTest {
 			helper.setBlock(new BlockPos(x, 0, 1), Blocks.STONE);
 		}
 		HazardScanner.GapResult flat = HazardScanner.scanGap(
-				helper.getLevel(), new BlockPos(0, 1, 1), new Vec3(1.0D, 0.0D, 0.0D));
+				helper.getLevel(), helper.absolutePos(new BlockPos(0, 1, 1)),
+				new Vec3(1.0D, 0.0D, 0.0D));
 		helper.assertFalse(flat.jump(),
 				Component.literal("flat ground must never report a jump, got " + flat));
 		helper.succeed();
