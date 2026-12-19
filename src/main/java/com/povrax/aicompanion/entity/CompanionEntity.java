@@ -173,7 +173,7 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	private int seenEmoteSerial = -1;
 
 	/** Telemetry ring buffer feeding the F8 debug HUD and {@code /companion debug dump}. */
-	private final CompanionDebugTracker debugTracker = new CompanionDebugTracker();
+	public final CompanionDebugTracker debugTracker = new CompanionDebugTracker();
 
 	/** Post-tick parkour layer: gap jumps, narrow-bridge balancing, hazard sampling. */
 	private final CompanionLocomotion locomotion = new CompanionLocomotion();
@@ -191,8 +191,6 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	 */
 	private int lastThreatHitTick = -1000;
 
-	/** Phase 6 (spec 6 item 2): tick of the most recent auto-equip sweep. */
-	private int lastAutoEquipTick;
 
 	/**
 	 * Persistent 33-slot companion inventory (spec item 8): 27 backpack,
@@ -200,11 +198,17 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	 * into the native mob slots (for rendering) and refreshes the attribute
 	 * bonuses.
 	 */
-	private final SimpleContainer inventory = new SimpleContainer(INVENTORY_SIZE) {
+	/** Elytra flight controller (round-3 split). */
+	private final CompanionElytraController elytra = new CompanionElytraController(this);
+
+	/** Equipment sync / auto-totem controller (round-3 split). */
+	private final CompanionEquipmentManager equipment = new CompanionEquipmentManager(this);
+
+	public final SimpleContainer inventory = new SimpleContainer(INVENTORY_SIZE) {
 		@Override
 		public void setChanged() {
 			super.setChanged();
-			syncEquipmentFromInventory();
+			CompanionEntity.this.equipment.syncEquipmentFromInventory();
 		}
 	};
 
@@ -1211,8 +1215,8 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 				if (this.isAlive() && !this.isDeadOrDying() && this.getHealth() > 0.0F) {
 					this.tickStanceAndMode();
 					this.pickupGroundItems();
-					this.tickAutoEquip();
-					this.tickElytraFollow();
+					this.equipment.tickAutoEquip();
+					this.elytra.tickElytraFollow();
 					this.locomotion.tick(this);
 				}
 				this.debugTracker.finalizeTick(this);
@@ -1300,15 +1304,6 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	}
 
 	/**
-	 * Phase 6 (spec 6 item 2): the AUTO-EQUIP sweep. While enabled and not
-	 * locked in a fight the companion continuously re-evaluates the whole
-	 * inventory and wears the objectively best gear it owns (vanilla
-	 * attribute stats + enchantment scoring). Skipped while combat is
-	 * running so it can never fight the combat goal over the main hand.
-	 */
-	/** Ticks left until the next firework boost while gliding (spec 6 item 7c). */
-	private int elytraRocketCooldown = 0;
-	/**
 	 * Round-2 spec items 1 + 2: true while a live hold release (combat
 	 * stand-up, glinted TestCookie fetch) lets a STAY/SIT companion walk.
 	 */
@@ -1339,14 +1334,10 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	private int targetPathProbeCooldown = 0;
 	/** Ticks a parked sit order must stay clear before the companion re-sits. */
 	private static final int SIT_RESIT_DELAY_TICKS = 40;
-	/** Phase 6 polish (spec 1.21.4 item 10b): owner airborne breadcrumb trail. */
-	private final ArrayDeque<Vec3> elytraTrail = new ArrayDeque<>();
-	/** Tick counter that spaces the breadcrumb samples every 5 ticks. */
-	private int elytraTrailTick = 0;
 	/** Breadcrumb recording interval while the owner glides. */
-	private static final int ELYTRA_TRAIL_INTERVAL_TICKS = 5;
+	public static final int ELYTRA_TRAIL_INTERVAL_TICKS = 5;
 	/** Kept breadcrumbs — 48 samples x 5 ticks covers a long glide. */
-	private static final int ELYTRA_TRAIL_MAX_POINTS = 48;
+	public static final int ELYTRA_TRAIL_MAX_POINTS = 48;
 	/**
 	 * Breadcrumb steering awareness (spec item 10b): was 96 blocks, raised
 	 * to 160 by round-3 spec item 2 so the companion never loses track of
@@ -1370,253 +1361,14 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	/** Round-2 spec item 10: nose-up pitch used when the ground is close. */
 	public static final float ELYTRA_FLARE_PITCH = -25.0F;
 
-	/**
-	 * Phase 6 (spec 6 item 7c): air travel with the owner. While the owner
-	 * {@code isFallFlying()} and the companion wears a usable Elytra in the
-	 * chest slot, it deploys its own glider, burns a Firework Rocket from
-	 * the backpack every couple of seconds to keep up, and drops back to
-	 * normal physics the moment the owner touches down.
-	 */
-	private void tickElytraFollow() {
-		LivingEntity owner = this.getOwner();
-		boolean ownerGliding = owner != null && owner.isFallFlying();
-		if (!ownerGliding) {
-			this.elytraTrail.clear();
-			if (this.isFallFlying()) {
-				this.stopFallFlying();
-				this.elytraRocketCooldown = 0;
-				this.debugTracker.record(this.tickCount, "elytra",
-						"owner landed — glider stowed");
-			}
-			return;
-		}
-		// A seated or STAY-ordered companion never takes to the air.
-		if (this.isOrderedToSit() || this.isMovementLocked()) {
-			return;
-		}
-		ItemStack chest = this.getItemBySlot(EquipmentSlot.CHEST);
-		if (!LivingEntity.canGlideUsing(chest, EquipmentSlot.CHEST)) {
-			return;
-		}
-		if (!this.isFallFlying()) {
-			// Launch only once airborne: deploying from the floor would
-			// just trip the glider straight back down.
-			if (this.onGround()) {
-				return;
-			}
-			this.elytraTrail.clear();
-			this.setSharedFlag(7, true); // Entity.FLAG_FALL_FLYING
-			this.elytraRocketCooldown = 20;
-			this.debugTracker.record(this.tickCount, "elytra",
-					"elytra deployed — following the owner in the air");
-			return;
-		}
-		// Phase 6 polish (spec 1.21.4 item 10b): safe elytra trail — drop an
-		// owner breadcrumb every 5 ticks, steer toward the trail inside a
-		// 96-block awareness window, and flare before touchdown whenever a
-		// 6-block forward raycast finds terrain so the glide never converts
-		// its kinetic energy into a wall crash.
-		this.recordElytraBreadcrumb(owner);
-		this.steerElytraTrail(owner);
-		this.flareBeforeTouchdown();
-		if (this.elytraRocketCooldown > 0) {
-			this.elytraRocketCooldown--;
-			return;
-		}
-		this.boostWithFirework("firework boost");
-	}
 
-	/** Records the owner's airborne position every 5 ticks (spec item 10b). */
-	private void recordElytraBreadcrumb(LivingEntity owner) {
-		if (this.elytraTrailTick++ % ELYTRA_TRAIL_INTERVAL_TICKS != 0) {
-			this.pruneElytraTrail(owner);
-			return;
-		}
-		this.elytraTrail.addLast(owner.position());
-		while (this.elytraTrail.size() > ELYTRA_TRAIL_MAX_POINTS) {
-			this.elytraTrail.removeFirst();
-		}
-		this.pruneElytraTrail(owner);
-	}
 
-	/**
-	 * Round-2 spec item 10: breadcrumbs within {@value #ELYTRA_PRUNE_DISTANCE}
-	 * blocks of the body, and any point sitting behind the owner as seen
-	 * from here, are dropped. Stale waypoints are exactly what fed the old
-	 * Mevlana spin — the glide may only ever steer at live trail.
-	 */
-	private void pruneElytraTrail(LivingEntity owner) {
-		if (this.elytraTrail.isEmpty()) {
-			return;
-		}
-		Vec3 ownerPos = owner.position();
-		double ownerToCompanionX = this.getX() - ownerPos.x;
-		double ownerToCompanionZ = this.getZ() - ownerPos.z;
-		var iterator = this.elytraTrail.iterator();
-		while (iterator.hasNext()) {
-			Vec3 point = iterator.next();
-			double dx = point.x - this.getX();
-			double dy = point.y - this.getY();
-			double dz = point.z - this.getZ();
-			boolean nearBody = dx * dx + dy * dy + dz * dz
-					< ELYTRA_PRUNE_DISTANCE * ELYTRA_PRUNE_DISTANCE;
-			boolean behindOwner = (point.x - ownerPos.x) * ownerToCompanionX
-					+ (point.z - ownerPos.z) * ownerToCompanionZ < 0.0D;
-			if (nearBody || behindOwner) {
-				iterator.remove();
-			}
-		}
-	}
 
-	/**
-	 * Phase 6 polish (spec 1.21.4 item 10b): steer the glide toward the
-	 * nearest breadcrumb of the owner's path (96-block awareness). Elytra
-	 * physics reads {@code getLookAngle()} / {@code getXRot()} every tick,
-	 * so turning the body IS the steering.
-	 */
-	private void steerElytraTrail(LivingEntity owner) {
-		Vec3 waypoint = null;
-		double best = ELYTRA_TRAIL_RANGE * ELYTRA_TRAIL_RANGE;
-		for (Vec3 point : this.elytraTrail) {
-			double dx = point.x - this.getX();
-			double dy = point.y - this.getY();
-			double dz = point.z - this.getZ();
-			double distSqr = dx * dx + dy * dy + dz * dz;
-			if (distSqr <= best) {
-				best = distSqr;
-				waypoint = point;
-			}
-		}
-		if (waypoint == null) {
-			waypoint = owner.position();
-		}
-		double dx = waypoint.x - this.getX();
-		double dy = waypoint.y - this.getY();
-		double dz = waypoint.z - this.getZ();
-		double horizontal = Math.hypot(dx, dz);
-		float targetYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
-		float targetPitch = horizontal < 1.0E-3 ? 0.0F
-				: (float) -Math.toDegrees(Math.atan2(dy, horizontal));
-		// Round-3 spec item 2: inside 10 blocks of the owner and moving
-		// faster than them, steering straight at the waypoint converts the
-		// glide into a tight circling orbit. Weave instead: a sinusoidal
-		// ±22° yaw S-turn plus a -10° nose-up air-brake that bleeds the
-		// surplus speed off while the companion settles onto the owner's
-		// line.
-		double speed = Math.hypot(this.getDeltaMovement().x, this.getDeltaMovement().z);
-		double ownerSpeed = Math.hypot(owner.getDeltaMovement().x, owner.getDeltaMovement().z);
-		if (this.distanceTo(owner) < ELYTRA_WEAVE_DISTANCE && speed > ownerSpeed) {
-			targetYaw += ELYTRA_WEAVE_AMPLITUDE * (float) Math.sin(this.tickCount * 0.3D);
-			targetPitch = ELYTRA_WEAVE_BRAKE_PITCH;
-		}
-		// Round-2 spec item 10: pitch toward the owner inside ±15° and
-		// never swing the body more than 10° in a single tick — the old
-		// 25% lerp could snap 90°+ and spin the glide in place.
-		targetPitch = Math.max(-ELYTRA_MAX_PITCH, Math.min(ELYTRA_MAX_PITCH, targetPitch));
-		float yaw = lerpAngleClamped(0.25F, this.getYRot(), targetYaw,
-				ELYTRA_MAX_YAW_PER_TICK);
-		float pitch = this.getXRot() + (targetPitch - this.getXRot()) * 0.25F;
-		pitch = Math.max(-ELYTRA_MAX_PITCH, Math.min(ELYTRA_MAX_PITCH, pitch));
-		this.setRot(yaw, pitch);
-	}
 
-	/** Shortest-path interpolation hard-capped at {@code maxStep} degrees. */
-	private static float lerpAngleClamped(float delta, float current,
-			float target, float maxStep) {
-		float diff = ((target - current) % 360.0F + 540.0F) % 360.0F - 180.0F;
-		float step = diff * delta;
-		if (step > maxStep) {
-			step = maxStep;
-		} else if (step < -maxStep) {
-			step = -maxStep;
-		}
-		return current + step;
-	}
 
-	/** Shortest-path angle interpolation in degrees. */
-	private static float lerpAngle(float delta, float current, float target) {
-		float diff = ((target - current) % 360.0F + 540.0F) % 360.0F - 180.0F;
-		return current + diff * delta;
-	}
 
-	/**
-	 * Phase 6 polish (spec 1.21.4 item 10b): a 6-block forward raycast
-	 * that finds terrain means touchdown is imminent — pitch up, keep the
-	 * waypoint steer, and flare with a firework so the landing sheds speed
-	 * instead of paying it as wall damage.
-	 */
-	private void flareBeforeTouchdown() {
-		Vec3 from = this.getEyePosition();
-		Vec3 look = this.getLookAngle();
-		if (look.lengthSqr() < 1.0E-4) {
-			return;
-		}
-		// Round-2 spec item 10: ground OR water within 8 blocks of the
-		// nose (or straight down) means touchdown is imminent — hold the
-		// flare pitch of -25° and burn a rocket to shed the impact.
-		Vec3 to = from.add(look.scale(ELYTRA_LOOKAHEAD_BLOCKS));
-		ClipContext forward = new ClipContext(from, to,
-				ClipContext.Block.COLLIDER, ClipContext.Fluid.ANY, this);
-		ClipContext downward = new ClipContext(from,
-				from.subtract(0.0D, ELYTRA_LOOKAHEAD_BLOCKS, 0.0D),
-				ClipContext.Block.COLLIDER, ClipContext.Fluid.ANY, this);
-		boolean groundAhead = this.level().clip(forward).getType() != HitResult.Type.MISS;
-		boolean groundBelow = this.level().clip(downward).getType() != HitResult.Type.MISS;
-		if (!groundAhead && !groundBelow) {
-			return;
-		}
-		this.setRot(this.getYRot(), ELYTRA_FLARE_PITCH);
-		this.boostWithFirework("flare before touchdown");
-	}
 
-	/** Burns one backpack Firework Rocket to keep the glide going. */
-	private boolean boostWithFirework(String reason) {
-		if (this.elytraRocketCooldown > 0) {
-			return false;
-		}
-		SimpleContainer inventory = this.getInventory();
-		int rocketSlot = -1;
-		for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
-			if (inventory.getItem(slot).is(Items.FIREWORK_ROCKET)) {
-				rocketSlot = slot;
-				break;
-			}
-		}
-		if (rocketSlot < 0) {
-			this.elytraRocketCooldown = 20;
-			return false;
-		}
-		ItemStack rocketStack = inventory.getItem(rocketSlot);
-		FireworkRocketEntity rocket = new FireworkRocketEntity(
-				this.level(), rocketStack.copyWithCount(1), this);
-		rocket.setPos(this.getX(), this.getY(), this.getZ());
-		this.level().addFreshEntity(rocket);
-		rocketStack.shrink(1);
-		// Two seconds between boosts keeps the pace with a sprinting owner
-		// instead of rocket-boosting every tick.
-		this.elytraRocketCooldown = 40;
-		this.debugTracker.record(this.tickCount, "elytra", reason);
-		return true;
-	}
 
-	private void tickAutoEquip() {
-		if (!this.isAutoEquipEnabled()) {
-			return;
-		}
-		if (this.tickCount - this.lastAutoEquipTick < 10) {
-			return;
-		}
-		this.lastAutoEquipTick = this.tickCount;
-		if (this.isCombatEngaged()) {
-			// Round-3 spec item 7: gear shuffling waits for the fight to
-			// end, but the totem must jump to the off-hand the moment
-			// health hits 8 — mid-fight is exactly when it counts.
-			this.autoEquipTotem();
-			this.syncSlot(EquipmentSlot.OFFHAND, SLOT_OFFHAND);
-			return;
-		}
-		this.autoEquipBestGear();
-	}
 
 	/**
 	 * Ground pickup (spec 3B item 3): collects nearby {@link ItemEntity}
@@ -1935,7 +1687,7 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		// Spec item 8: restore the inventory, then re-apply equipment bonuses.
 		this.inventory.clearContent();
 		ContainerHelper.loadAllItems(input, this.inventory.getItems());
-		syncEquipmentFromInventory();
+		this.equipment.syncEquipmentFromInventory();
 		// Spec item 9: restore hunger.
 		this.foodData.readAdditionalSaveData(input);
 		this.entityData.set(DATA_FOOD_LEVEL, this.foodData.getFoodLevel());
@@ -1953,244 +1705,12 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	// Equipment application (spec item 8)
 	// ------------------------------------------------------------------
 
-	/**
-	 * Mirrors the inventory's armor/hand slots into the native mob equipment
-	 * slots (so the renderer sees them) and refreshes the armor / attack
-	 * attribute bonuses contributed by the gear.
-	 */
-	private void syncEquipmentFromInventory() {
-		if (this.level() == null || this.level().isClientSide()) {
-			return;
-		}
-		// Round-3 spec item 7: only touch a slot whose equipment actually
-		// differs — six unconditional setItemSlot calls re-synced identical
-		// stacks every tick. Auto-totem and the elytra/chestplate trade run
-		// first so their result is what gets equipped.
-		this.autoEquipTotem();
-		this.swapElytraForChestplate();
-		this.syncSlot(EquipmentSlot.HEAD, SLOT_HEAD);
-		this.syncSlot(EquipmentSlot.CHEST, SLOT_CHEST);
-		this.syncSlot(EquipmentSlot.LEGS, SLOT_LEGS);
-		this.syncSlot(EquipmentSlot.FEET, SLOT_FEET);
-		this.syncSlot(EquipmentSlot.MAINHAND, SLOT_MAINHAND);
-		this.syncSlot(EquipmentSlot.OFFHAND, SLOT_OFFHAND);
-		updateEquipmentAttributes();
-	}
 
-	/** Round-3 spec item 7: equips the backpack stack only when it differs. */
-	private void syncSlot(EquipmentSlot slot, int inventorySlot) {
-		ItemStack stack = this.inventory.getItem(inventorySlot);
-		if (!ItemStack.matches(this.getItemBySlot(slot), stack)) {
-			this.setItemSlot(slot, stack.copy());
-		}
-	}
 
-	/**
-	 * Round-3 spec item 7: auto-totem — a totem jumps from the backpack
-	 * into {@link #SLOT_OFFHAND} at 8 health or below, or while a primed
-	 * Creeper stands within 5.5 blocks.
-	 */
-	private void autoEquipTotem() {
-		boolean danger = this.getHealth() <= 8.0F;
-		if (!danger) {
-			danger = !this.level().getEntitiesOfClass(Creeper.class,
-					this.getBoundingBox().inflate(5.5D),
-					creeper -> creeper.isAlive() && creeper.getSwelling(1.0F) > 0.1F).isEmpty();
-		}
-		if (!danger) {
-			return;
-		}
-		ItemStack off = this.inventory.getItem(SLOT_OFFHAND);
-		if (off.is(Items.TOTEM_OF_UNDYING)) {
-			return;
-		}
-		for (int slot = 0; slot < SLOT_HEAD; slot++) {
-			ItemStack stack = this.inventory.getItem(slot);
-			if (stack.is(Items.TOTEM_OF_UNDYING)) {
-				ItemStack totem = stack.copyWithCount(1);
-				stack.shrink(1);
-				this.inventory.setItem(SLOT_OFFHAND, totem);
-				this.inventory.setChanged();
-				this.debugTracker.record(this.tickCount, "gear",
-						"auto-totem raised to the off-hand");
-				return;
-			}
-		}
-	}
 
-	/**
-	 * Round-3 spec item 7: the Elytra and the best chestplate trade places
-	 * on takeoff and landing — gliding wears the wings, the ground wears
-	 * the armour.
-	 */
-	private void swapElytraForChestplate() {
-		boolean gliding = this.isFallFlying();
-		ItemStack chest = this.inventory.getItem(SLOT_CHEST);
-		boolean wearingWings = LivingEntity.canGlideUsing(chest, EquipmentSlot.CHEST);
-		if (gliding == wearingWings) {
-			return;
-		}
-		if (gliding) {
-			for (int slot = 0; slot < SLOT_HEAD; slot++) {
-				ItemStack stack = this.inventory.getItem(slot);
-				if (LivingEntity.canGlideUsing(stack, EquipmentSlot.CHEST)) {
-					this.inventory.setItem(slot, chest);
-					this.inventory.setItem(SLOT_CHEST, stack);
-					this.inventory.setChanged();
-					this.debugTracker.record(this.tickCount, "gear",
-							"elytra swapped in for takeoff");
-					return;
-				}
-			}
-			return;
-		}
-		ItemStack best = ItemStack.EMPTY;
-		int bestSlot = -1;
-		for (int slot = 0; slot < SLOT_HEAD; slot++) {
-			ItemStack stack = this.inventory.getItem(slot);
-			if (GearScoring.fitsSlot(stack, EquipmentSlot.CHEST)
-					&& !LivingEntity.canGlideUsing(stack, EquipmentSlot.CHEST)
-					&& (best.isEmpty()
-							|| GearScoring.armorScore(stack, EquipmentSlot.CHEST)
-									> GearScoring.armorScore(best, EquipmentSlot.CHEST))) {
-				best = stack;
-				bestSlot = slot;
-			}
-		}
-		if (bestSlot >= 0) {
-			this.inventory.setItem(bestSlot, chest);
-			this.inventory.setItem(SLOT_CHEST, best);
-			this.inventory.setChanged();
-			this.debugTracker.record(this.tickCount, "gear",
-					"chestplate restored on landing");
-		}
-	}
 
-	/**
-	 * Applies armor, armor toughness and held attack-damage bonuses from the
-	 * equipped stacks as transient attribute modifiers (spec item 8).
-	 */
-	private void updateEquipmentAttributes() {
-		double armor = 0.0;
-		double toughness = 0.0;
-		double attackDamage = 0.0;
-		ItemStack[] stacks = {
-				this.inventory.getItem(SLOT_HEAD),
-				this.inventory.getItem(SLOT_CHEST),
-				this.inventory.getItem(SLOT_LEGS),
-				this.inventory.getItem(SLOT_FEET),
-				this.inventory.getItem(SLOT_MAINHAND),
-				this.inventory.getItem(SLOT_OFFHAND),
-		};
-		EquipmentSlot[] slots = {
-				EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS,
-				EquipmentSlot.FEET, EquipmentSlot.MAINHAND, EquipmentSlot.OFFHAND,
-		};
-		final double[] sums = new double[3];
-		for (int i = 0; i < stacks.length; i++) {
-			ItemStack stack = stacks[i];
-			EquipmentSlot slot = slots[i];
-			stack.forEachModifier(slot, (attribute, modifier) -> {
-				if (attribute.equals(Attributes.ARMOR)) {
-					sums[0] += modifier.amount();
-				} else if (attribute.equals(Attributes.ARMOR_TOUGHNESS)) {
-					sums[1] += modifier.amount();
-				} else if (attribute.equals(Attributes.ATTACK_DAMAGE)) {
-					sums[2] += modifier.amount();
-				}
-			});
-		}
-		armor = sums[0];
-		toughness = sums[1];
-		attackDamage = sums[2];
-		applyEquipmentModifier(Attributes.ARMOR, "companion_armor", armor);
-		applyEquipmentModifier(Attributes.ARMOR_TOUGHNESS, "companion_armor_toughness", toughness);
-		applyEquipmentModifier(Attributes.ATTACK_DAMAGE, "companion_weapon_damage", attackDamage);
-	}
 
-	private void applyEquipmentModifier(net.minecraft.core.Holder<net.minecraft.world.entity.ai.attributes.Attribute> attribute,
-			String key, double amount) {
-		AttributeInstance instance = this.getAttribute(attribute);
-		if (instance == null) {
-			return;
-		}
-		Identifier id = Identifier.fromNamespaceAndPath(AICompanion.MOD_ID, key);
-		instance.removeModifier(id);
-		if (amount != 0.0) {
-			instance.addTransientModifier(new AttributeModifier(id, amount, AttributeModifier.Operation.ADD_VALUE));
-		}
-	}
 
-	/**
-	 * Phase 6 (spec 6 item 2): the AUTO-EQUIP sweep. Walks every armor
-	 * slot and the main hand, scores all 33 inventory stacks with
-	 * {@link com.povrax.aicompanion.ai.equipment.GearScoring} (vanilla
-	 * attribute stats + enchantment weights + the Sword &gt; Axe &gt; Mace
-	 * &gt; Trident &gt; Pickaxe class order) and swaps in anything
-	 * objectively better. The equipped elytra is never swapped out of the
-	 * chest slot — that slot is the owner's glide choice (spec 6 item 7c).
-	 */
-	private void autoEquipBestGear() {
-		SimpleContainer inv = this.inventory;
-		EquipmentSlot[] armorSlots = {
-				EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET
-		};
-		int[] armorSlotIds = { SLOT_HEAD, SLOT_CHEST, SLOT_LEGS, SLOT_FEET };
-		for (int index = 0; index < armorSlots.length; index++) {
-			int target = armorSlotIds[index];
-			ItemStack current = inv.getItem(target);
-			if (armorSlots[index] == EquipmentSlot.CHEST && current.has(DataComponents.GLIDER)) {
-				// Elytra stays put (spec 6 item 7c).
-				continue;
-			}
-			double currentScore = GearScoring.armorScore(current, armorSlots[index]);
-			int best = -1;
-			double bestScore = currentScore;
-			for (int slot = 0; slot < INVENTORY_SIZE; slot++) {
-				if (slot == target || (slot >= SLOT_HEAD && slot <= SLOT_FEET)) {
-					continue;
-				}
-				double score = GearScoring.armorScore(inv.getItem(slot), armorSlots[index]);
-				if (score > bestScore) {
-					bestScore = score;
-					best = slot;
-				}
-			}
-			if (best >= 0) {
-				ItemStack displaced = inv.getItem(target);
-				inv.setItem(target, inv.getItem(best));
-				inv.setItem(best, displaced);
-				this.debugTracker.record(this.tickCount, "equip",
-						"auto-equipped " + inv.getItem(target).getHoverName().getString()
-								+ " (" + Math.round(bestScore * 10.0) / 10.0 + ")");
-			}
-		}
-		// Main hand: highest-tier melee weapon, then damage, then enchants.
-		double currentMelee = GearScoring.meleeScore(inv.getItem(SLOT_MAINHAND));
-		int bestHand = -1;
-		double bestHandScore = currentMelee;
-		for (int slot = 0; slot < INVENTORY_SIZE; slot++) {
-			if (slot == SLOT_MAINHAND || (slot >= SLOT_HEAD && slot <= SLOT_FEET)) {
-				continue;
-			}
-			double score = GearScoring.meleeScore(inv.getItem(slot));
-			if (score > bestHandScore) {
-				bestHandScore = score;
-				bestHand = slot;
-			}
-		}
-		if (bestHand >= 0) {
-			ItemStack displaced = inv.getItem(SLOT_MAINHAND);
-			inv.setItem(SLOT_MAINHAND, inv.getItem(bestHand));
-			inv.setItem(bestHand, displaced);
-			this.debugTracker.record(this.tickCount, "equip",
-					"auto-equipped weapon " + inv.getItem(SLOT_MAINHAND).getHoverName().getString()
-							+ " (" + Math.round(bestHandScore * 10.0) / 10.0 + ")");
-		}
-		// Belt and braces: make sure the native equipment slots mirror the
-		// container even if a SimpleContainer path skipped setChanged().
-		this.syncEquipmentFromInventory();
-	}
 
 	// ------------------------------------------------------------------
 	// Death drops (spec item 8) + menu provider (spec item 8)

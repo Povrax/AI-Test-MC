@@ -951,10 +951,16 @@ public class CompanionPolishGameTest {
 		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
 		Player owner = helper.makeMockPlayer(GameType.SURVIVAL);
 		try {
-			Field trailField = CompanionEntity.class.getDeclaredField("elytraTrail");
+			// Round-3 split: the trail lives on CompanionElytraController now, so
+			// reach it through the entity's controller field and keep the same
+			// reflective clear/prune drive as before.
+			Field controllerField = CompanionEntity.class.getDeclaredField("elytra");
+			controllerField.setAccessible(true);
+			Object controller = controllerField.get(companion);
+			Field trailField = controller.getClass().getDeclaredField("elytraTrail");
 			trailField.setAccessible(true);
 			@SuppressWarnings("unchecked")
-			ArrayDeque<Vec3> trail = (ArrayDeque<Vec3>) trailField.get(companion);
+			ArrayDeque<Vec3> trail = (ArrayDeque<Vec3>) trailField.get(controller);
 			trail.clear();
 			Vec3 near = companion.position().add(1.0D, 0.0D, 0.0D);
 			Vec3 away = companion.position().subtract(owner.position());
@@ -964,10 +970,10 @@ public class CompanionPolishGameTest {
 			Vec3 far = owner.position().add(away.normalize().scale(30.0D));
 			trail.addLast(near);
 			trail.addLast(far);
-			Method prune = CompanionEntity.class.getDeclaredMethod(
+			Method prune = controller.getClass().getDeclaredMethod(
 					"pruneElytraTrail", LivingEntity.class);
 			prune.setAccessible(true);
-			prune.invoke(companion, owner);
+			prune.invoke(controller, owner);
 			helper.assertTrue(trail.size() == 1,
 					Component.literal("only the distant, still-relevant breadcrumb may survive, got "
 							+ trail));
