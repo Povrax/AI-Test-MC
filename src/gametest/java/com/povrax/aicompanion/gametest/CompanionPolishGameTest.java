@@ -1086,13 +1086,23 @@ public class CompanionPolishGameTest {
 			late[0] = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(4, 1, 7));
 			enderman[0] = helper.spawn(EntityTypes.ENDERMAN, new BlockPos(7, 1, 6));
 		});
-		helper.runAfterDelay(34, () -> {
+		helper.runAfterDelay(24, () -> {
 			helper.assertTrue(late[0] != null && late[0].getTarget() == companion,
 					Component.literal("a zombie must acquire the companion, got "
 							+ (late[0] == null ? "no zombie" : String.valueOf(late[0].getTarget()))));
 			helper.assertTrue(enderman[0] != null && enderman[0].getTarget() != companion,
 					Component.literal("an enderman must never be injected onto the companion, got "
 							+ (enderman[0] == null ? "no enderman" : String.valueOf(enderman[0].getTarget()))));
+			// Retire the AI entities and stand the companion down: nothing
+			// from this structure may wander into a neighbouring test.
+			if (late[0] != null) {
+				late[0].discard();
+			}
+			if (enderman[0] != null) {
+				enderman[0].discard();
+			}
+			companion.setTarget(null);
+			companion.setCombatMode(CompanionEntity.COMBAT_MODE_PASSIVE);
 			helper.succeed();
 		});
 	}
@@ -1252,6 +1262,9 @@ public class CompanionPolishGameTest {
 							+ " off-hand=" + companion.getInventory().getItem(CompanionEntity.SLOT_OFFHAND)
 							+ " backpack0=" + companion.getInventory().getItem(0)
 							+ ", tail:\n" + companion.getDebugTracker().tailText(40)));
+			threat.discard();
+			companion.setTarget(null);
+			companion.setCombatMode(CompanionEntity.COMBAT_MODE_PASSIVE);
 			helper.succeed();
 		});
 	}
