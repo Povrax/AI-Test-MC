@@ -44,7 +44,7 @@ public class CompanionPhase6GameTest {
 	 * setter is {@code protected} in vanilla, so the test drives it through
 	 * reflection — the same bit {@code isFallFlying()} reads back.
 	 */
-	private static void setGlideFlag(net.minecraft.world.entity.Entity entity, boolean value) {
+	public static void setGlideFlag(net.minecraft.world.entity.Entity entity, boolean value) {
 		try {
 			java.lang.reflect.Method method = net.minecraft.world.entity.Entity.class
 					.getDeclaredMethod("setSharedFlag", int.class, boolean.class);

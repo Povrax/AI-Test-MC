@@ -1352,7 +1352,7 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	 * to 160 by round-3 spec item 2 so the companion never loses track of
 	 * a flying owner who has pulled far ahead.
 	 */
-	private static final double ELYTRA_TRAIL_RANGE = 160.0D;
+	public static final double ELYTRA_TRAIL_RANGE = 160.0D;
 	/** Round-3 spec item 2: closing distance (blocks) that triggers the S-turn weave. */
 	public static final double ELYTRA_WEAVE_DISTANCE = 10.0D;
 	/** Round-3 spec item 2: sinusoidal yaw weave amplitude (±22°). */

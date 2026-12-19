@@ -83,7 +83,7 @@ public class CompanionCombatGoal extends Goal {
 	/** Bow-draw awareness radius (spec 3B item 6): archers inside are watched. */
 	private static final double ARCHER_AWARENESS_RANGE = 16.0;
 	/** Round-3 spec item 5: skeleton draw ticks at which the release is imminent. */
-	private static final int ARCHER_DRAW_RELEASE_TICKS = 10;
+	public static final int ARCHER_DRAW_RELEASE_TICKS = 10;
 	/** Raise the shield this many ticks before an arrow lands (spec 3B item 6). */
 	/**
 	 * Round-2 spec item 6: the shield may only go up when an inbound
@@ -91,7 +91,7 @@ public class CompanionCombatGoal extends Goal {
 	 * waste of the block window and keeps the companion passive.
 	 */
 	/** Round-3 spec item 5: raise the shield 6 ticks before impact. */
-	private static final int SHIELD_IMPACT_LEAD_TICKS = 6;
+	public static final int SHIELD_IMPACT_LEAD_TICKS = 6;
 	/** Rhythmic counter window (spec 4A item 5): shield drops for 15 ticks (14-16) after a block. */
 	public static final int SHIELD_COUNTER_WINDOW_TICKS = 15;
 	/** Raise when a melee enemy can strike within this many ticks (spec 4A item 5): 4. */
@@ -204,7 +204,7 @@ public class CompanionCombatGoal extends Goal {
 	private static final int RANGED_DRAW_COVER_TICKS = 40;
 	/** Round-2 spec item 5: yaw turn ceiling while aiming (deg/tick). */
 	/** Round-3 spec item 5: lead-aim yaw cap raised 18 -> 25 degrees. */
-	private static final float AIM_MAX_YAW_PER_TICK = 25.0F;
+	public static final float AIM_MAX_YAW_PER_TICK = 25.0F;
 	/** Cluster radius for the strike knockback sweep (spec item 9). */
 	public static final double CLUSTER_RADIUS = 2.8;
 	private static final int STRAFE_FLIP_INTERVAL = 40;
@@ -216,10 +216,10 @@ public class CompanionCombatGoal extends Goal {
 	 * exactly one second. Now a fast re-check: every 2 ticks idle, and
 	 * every tick while a fight is still live (see {@link #canUse()}).
 	 */
-	private static final long CAN_USE_CHECK_INTERVAL = 2L;
+	public static final long CAN_USE_CHECK_INTERVAL = 2L;
 
 	/** Round-3 spec item 3: immediate target-swap scan radius (blocks). */
-	private static final double TARGET_SWAP_RADIUS = 16.0;
+	public static final double TARGET_SWAP_RADIUS = 16.0;
 
 	private final CompanionEntity companion;
 	private int attackCooldown = 0;
@@ -430,21 +430,32 @@ public class CompanionCombatGoal extends Goal {
 		// Round-3 spec item 7: spacing taps run every tick of the fight —
 		// the W-tap holds the sprint reset for 2 ticks after a strike, the
 		// S-tap walks the companion 4 ticks backward off a struck creeper,
-		// and a shield-stun axe goes straight back into the backpack.
+		// and a shield-stun axe goes straight back into the backpack. A
+		// live retreat owns the movement: both taps are zeroed the moment
+		// fleeing starts so they can never fight the escape vector.
+		if (this.fleeTicks > 0) {
+			this.wTapTicks = 0;
+			this.sTapTicks = 0;
+		}
 		if (this.wTapTicks > 0) {
 			this.wTapTicks--;
 			this.companion.setSprinting(false);
 		}
 		if (this.sTapTicks > 0) {
 			this.sTapTicks--;
-			Vec3 away = this.companion.getLookAngle();
+			// Push strictly AWAY from the threat — the look vector flips
+			// the instant the companion turns and would drag it back in.
+			LivingEntity threat = this.companion.getTarget();
+			Vec3 away = threat != null
+					? this.companion.position().subtract(threat.position())
+					: this.companion.getLookAngle();
 			double awayLength = Math.hypot(away.x, away.z);
 			if (awayLength > 1.0E-3D) {
 				Vec3 stepBack = this.companion.getDeltaMovement();
 				this.companion.setDeltaMovement(
-						stepBack.x - away.x / awayLength * 0.22D,
+						stepBack.x + away.x / awayLength * 0.22D,
 						stepBack.y,
-						stepBack.z - away.z / awayLength * 0.22D);
+						stepBack.z + away.z / awayLength * 0.22D);
 			}
 		}
 		if (this.axeStunSwap) {
@@ -2419,9 +2430,11 @@ public class CompanionCombatGoal extends Goal {
 	 * at {@code ceil(88% of it)}: 11 sword, 16 trident, 18-20 axe,
 	 * ~30 mace, 5 bare-handed (attack speed 4.0).
 	 */
-	private static int strikeDelayFor(ItemStack stack) {
+	public static int strikeDelayFor(ItemStack stack) {
 		int cycle = Math.max(5, (int) Math.floor(20.0 / attackSpeedFor(stack)));
-		return Math.max(1, (int) Math.ceil(cycle * 0.88D));
+		// Round:11 sword, 16 trident, 18-20 axe, 29 mace — and never
+		// below the 5-tick unarmed floor.
+		return Math.max(5, (int) Math.round(cycle * 0.88D));
 	}
 
 	/** Vanilla player attack speed for the held weapon (spec item 7). */
