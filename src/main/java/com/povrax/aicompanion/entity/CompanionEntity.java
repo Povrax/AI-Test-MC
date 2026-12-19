@@ -298,6 +298,28 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	// Movement stance (Phase 6 spec 6 item 1)
 	// ------------------------------------------------------------------
 
+	/**
+	 * Round-3 spec item 1: next stance in the explicit 3-way GUI cycle
+	 * {@code SIT -> FOLLOW -> STAY -> SIT}. Shared by the network handler
+	 * and the client button so the optimistic label can never drift from
+	 * what the server actually applies.
+	 */
+	public static int nextStance(int stance) {
+		return stance == STANCE_SIT ? STANCE_FOLLOW
+				: stance == STANCE_FOLLOW ? STANCE_STAY
+				: STANCE_SIT;
+	}
+
+	/**
+	 * Round-3 spec item 1: GUI caption for a stance — the three explicit
+	 * words "Sit", "Follow" and "Stand" (STAY reads as the upright Stand).
+	 */
+	public static String stanceCaption(int stance) {
+		return stance == STANCE_SIT ? "Sit"
+				: stance == STANCE_STAY ? "Stand"
+				: "Follow";
+	}
+
 	/** Synced movement stance: {@link #STANCE_FOLLOW} or {@link #STANCE_STAY}. */
 	public int getStance() {
 		return this.entityData.get(DATA_MOVEMENT_STANCE);
@@ -1699,17 +1721,13 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 			}
 
 			if (this.isOwnedBy(player)) {
-				// Plain right-click keeps the sit/stand toggle (spec item 8).
-				this.setOrderedToSit(!this.isOrderedToSit());
-				this.jumping = false;
-				this.getNavigation().stop();
-				this.setTarget(null);
-				if (this.isOrderedToSit()) {
-					this.playEmote(CompanionEmote.SIT_DOWN);
-				} else {
-					this.stopEmote();
+				// Round-3 spec item 1: plain right-click NO LONGER toggles
+				// sit/stand — it only waves. Shift + right-click opens the
+				// inventory screen, and the GUI button owns the 3-way
+				// Sit -> Follow -> Stand stance cycle.
+				if (!this.level().isClientSide()) {
+					this.playEmote(CompanionEmote.WAVE);
 				}
-				this.applyEmotePose();
 				return InteractionResult.SUCCESS.withoutItem();
 			}
 
@@ -1846,6 +1864,12 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		ContainerHelper.saveAllItems(output, this.inventory.getItems());
 		// Spec item 9: hunger state.
 		this.foodData.addAdditionalSaveData(output);
+		// Round-3 spec item 1: stance / combat mode / settings must survive
+		// a world reload — a relog can never reset Sit/Stand/Passive.
+		output.putInt("MovementStance", this.getStance());
+		output.putInt("CombatMode", this.getCombatMode());
+		output.putBoolean("PickupEnabled", this.isPickupEnabled());
+		output.putBoolean("AutoEquip", this.isAutoEquipEnabled());
 	}
 
 	@Override
@@ -1873,6 +1897,11 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		this.entityData.set(DATA_FOOD_LEVEL, this.foodData.getFoodLevel());
 		this.entityData.set(DATA_FOOD_SATURATION, this.foodData.getSaturation());
 		this.entityData.set(DATA_FOOD_EXHAUSTION, this.foodData.getExhaustion());
+		// Round-3 spec item 1: restore stance / combat mode / settings.
+		this.setStance(input.getIntOr("MovementStance", STANCE_FOLLOW));
+		this.setCombatMode(input.getIntOr("CombatMode", COMBAT_MODE_AGGRESSIVE));
+		this.setPickupEnabled(input.getBooleanOr("PickupEnabled", true));
+		this.setAutoEquipEnabled(input.getBooleanOr("AutoEquip", true));
 		this.applyEmotePose();
 	}
 

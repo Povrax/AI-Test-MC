@@ -117,8 +117,7 @@ public class CompanionInventoryScreen extends AbstractContainerScreen<CompanionM
 		super.init();
 		this.followButton = this.addRenderableWidget(Button.builder(this.followLabel(), button -> {
 			if (this.menu != null) {
-				this.pendingStance = this.stanceLabel() == CompanionEntity.STANCE_FOLLOW
-						? CompanionEntity.STANCE_STAY : CompanionEntity.STANCE_FOLLOW;
+				this.pendingStance = CompanionEntity.nextStance(this.stanceLabel());
 				this.markPending();
 				ClientPlayNetworking.send(new CompanionNetwork.ToggleFollowPayload(this.menu.getEntityId()));
 			}
@@ -214,16 +213,11 @@ public class CompanionInventoryScreen extends AbstractContainerScreen<CompanionM
 	}
 
 	/**
-	 * Action label (spec 5A item 5 + Phase 6 spec 6 item 1): shows the
-	 * CURRENT stance — "Stay" while held (seated or STAY), "Follow" otherwise.
+	 * Round-3 spec item 1: the movement button cycles all three explicit
+	 * stances and reads "Sit" / "Follow" / "Stand" for SIT / FOLLOW / STAY.
 	 */
 	private Component followLabel() {
-		// Round-2 spec item 1: a seated companion (STANCE_SIT) still reads
-		// "Stay" — the button keeps toggling STAY &harr; FOLLOW only.
-		int stance = this.stanceLabel();
-		boolean holding = stance == CompanionEntity.STANCE_STAY
-				|| stance == CompanionEntity.STANCE_SIT;
-		return Component.literal(holding ? "Stay" : "Follow");
+		return Component.literal(CompanionEntity.stanceCaption(this.stanceLabel()));
 	}
 
 	/** Three-way combat stance label (spec 6 item 1). */

@@ -197,7 +197,17 @@ public class CompanionCombatGoal extends Goal {
 	public static final double CLUSTER_RADIUS = 2.8;
 	private static final int STRAFE_FLIP_INTERVAL = 40;
 	private static final int MODE_RECORD_INTERVAL = 10;
-	private static final long CAN_USE_CHECK_INTERVAL = 20L;
+	/**
+	 * Round-3 spec item 3: was 20L (a full second). Whenever a target
+	 * died or switched, the goal had to wait out this window before it
+	 * could re-engage — the companion neither shielded nor attacked for
+	 * exactly one second. Now a fast re-check: every 2 ticks idle, and
+	 * every tick while a fight is still live (see {@link #canUse()}).
+	 */
+	private static final long CAN_USE_CHECK_INTERVAL = 2L;
+
+	/** Round-3 spec item 3: immediate target-swap scan radius (blocks). */
+	private static final double TARGET_SWAP_RADIUS = 16.0;
 
 	private final CompanionEntity companion;
 	private int attackCooldown = 0;
@@ -287,7 +297,11 @@ public class CompanionCombatGoal extends Goal {
 	@Override
 	public boolean canUse() {
 		long time = this.companion.level().getGameTime();
-		if (time - this.lastCanUseCheck < CAN_USE_CHECK_INTERVAL) {
+		// Round-3 spec item 3: re-check every tick while combat is live so
+		// a fresh target is picked up on the very next tick, never a
+		// second later.
+		long interval = this.companion.isCombatEngaged() ? 1L : CAN_USE_CHECK_INTERVAL;
+		if (time - this.lastCanUseCheck < interval) {
 			return false;
 		}
 		this.lastCanUseCheck = time;
@@ -310,7 +324,12 @@ public class CompanionCombatGoal extends Goal {
 		}
 		LivingEntity target = this.companion.getTarget();
 		if (target == null || !target.isAlive()) {
-			return false;
+			// Round-3 spec item 3: stay in the goal across a target swap —
+			// tickTactics() re-acquires on this same tick, so combat never
+			// drops out and then waits for the canUse interval.
+			LivingEntity next = this.nearestHostileWithin(TARGET_SWAP_RADIUS);
+			return next != null
+					&& (!this.companion.isNeutral() || this.companion.isNeutralThreat(next));
 		}
 		return !this.companion.isNeutral() || this.companion.isNeutralThreat(target);
 	}
@@ -387,12 +406,22 @@ public class CompanionCombatGoal extends Goal {
 	}
 
 	private void tickTactics() {
-		LivingEntity target = this.companion.getTarget();
-		if (target == null || !target.isAlive()) {
-			return;
-		}
 		CompanionDebugTracker tracker = this.getTracker();
 		int tick = this.companion.tickCount;
+		LivingEntity target = this.companion.getTarget();
+		if (target == null || !target.isAlive()) {
+			// Round-3 spec item 3: acquire the next hostile on the EXACT
+			// tick the current target dies or clears — no stall, no
+			// dropping out of CompanionCombatGoal.
+			LivingEntity next = this.nearestHostileWithin(TARGET_SWAP_RADIUS);
+			if (next == null || (this.companion.isNeutral()
+					&& !this.companion.isNeutralThreat(next))) {
+				return;
+			}
+			this.companion.setTarget(next);
+			target = next;
+			tracker.record(tick, "combat", "switched to " + next.getName().getString());
+		}
 
 		// Phase 6 polish (spec 1.21.4 item 5): a running consumption no
 		// LONGER freezes the companion. It keeps looking at the threat and

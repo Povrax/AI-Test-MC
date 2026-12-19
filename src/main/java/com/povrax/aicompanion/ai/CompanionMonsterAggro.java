@@ -12,7 +12,10 @@ import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.ai.goal.GoalSelector;
 import net.minecraft.world.entity.ai.goal.target.NearestAttackableTargetGoal;
+import net.minecraft.world.entity.monster.Enderman;
 import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.monster.piglin.Piglin;
+import net.minecraft.world.entity.monster.zombie.ZombifiedPiglin;
 
 /**
  * Phase 3A spec item 7: monsters hunt companions the way they hunt players.
@@ -47,6 +50,14 @@ public final class CompanionMonsterAggro {
 	public static void register() {
 		ServerEntityEvents.ENTITY_LOAD.register((entity, level) -> {
 			if (!(entity instanceof Monster monster)) {
+				return;
+			}
+			// Round-3 spec item 3: never provoke neutral mobs by mere
+			// proximity — Enderman, ZombifiedPiglin and Piglin only turn
+			// on the companion when genuinely provoked, so they are
+			// excluded from the injected companion target goal.
+			if (monster instanceof Enderman || monster instanceof ZombifiedPiglin
+					|| monster instanceof Piglin) {
 				return;
 			}
 			if (!AUGMENTED.add(monster)) {

@@ -264,9 +264,9 @@ public final class CompanionNetwork {
 		if (owner == null || !owner.getUUID().equals(player.getUUID())) {
 			return;
 		}
-		companion.setStance(companion.getStance() == CompanionEntity.STANCE_FOLLOW
-				? CompanionEntity.STANCE_STAY
-				: CompanionEntity.STANCE_FOLLOW);
+		// Round-3 spec item 1: one button cycles all three explicit
+		// stances SIT -> FOLLOW -> STAY -> SIT on the server.
+		companion.setStance(CompanionEntity.nextStance(companion.getStance()));
 	}
 
 	/**
