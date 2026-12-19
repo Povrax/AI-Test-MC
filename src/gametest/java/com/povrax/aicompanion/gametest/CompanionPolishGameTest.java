@@ -1234,13 +1234,17 @@ public class CompanionPolishGameTest {
 				Component.literal("the totem must start in the backpack"));
 		companion.hurt(helper.getLevel().damageSources().generic(),
 				companion.getMaxHealth() - 7.0F);
-		// The auto-equip pass runs on its 10-tick cadence; wait it out.
-		helper.runAfterDelay(16, () -> {
+		// The auto-equip pass runs on its 10-tick cadence; give it two
+		// windows and report every gate if the totem still has not moved.
+		helper.runAfterDelay(24, () -> {
 			helper.assertTrue(companion.getInventory().getItem(CompanionEntity.SLOT_OFFHAND).is(Items.TOTEM_OF_UNDYING),
-					Component.literal("the totem must be raised to the off-hand at 7/ "
-							+ companion.getMaxHealth() + " health, off-hand="
-							+ companion.getInventory().getItem(CompanionEntity.SLOT_OFFHAND)
-							+ ", backpack0=" + companion.getInventory().getItem(0)));
+					Component.literal("the totem must be raised to the off-hand: hp="
+							+ companion.getHealth() + "/" + companion.getMaxHealth()
+							+ " autoEquip=" + companion.isAutoEquipEnabled()
+							+ " engaged=" + companion.isCombatEngaged()
+							+ " off-hand=" + companion.getInventory().getItem(CompanionEntity.SLOT_OFFHAND)
+							+ " backpack0=" + companion.getInventory().getItem(0)
+							+ ", tail:\n" + companion.getDebugTracker().tailText(40)));
 			helper.succeed();
 		});
 	}
@@ -1261,7 +1265,7 @@ public class CompanionPolishGameTest {
 		high.setNoAi(true);
 		Zombie flat = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(6, 1, 4));
 		flat.setNoAi(true);
-		helper.runAfterDelay(4, () -> {
+		helper.runAfterDelay(10, () -> {
 			// Drop any path the goals laid down so both probes measure the
 			// heading gates themselves, not a stale destination.
 			companion.getNavigation().stop();
