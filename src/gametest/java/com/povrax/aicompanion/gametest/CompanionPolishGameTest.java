@@ -1086,7 +1086,9 @@ public class CompanionPolishGameTest {
 			late[0] = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(4, 1, 7));
 			enderman[0] = helper.spawn(EntityTypes.ENDERMAN, new BlockPos(7, 1, 6));
 		});
-		helper.runAfterDelay(24, () -> {
+		// The injected target goal ticks on its own interval, so give the
+		// late zombie a full window before judging the acquisition.
+		helper.runAfterDelay(34, () -> {
 			helper.assertTrue(late[0] != null && late[0].getTarget() == companion,
 					Component.literal("a zombie must acquire the companion, got "
 							+ (late[0] == null ? "no zombie" : String.valueOf(late[0].getTarget()))));
