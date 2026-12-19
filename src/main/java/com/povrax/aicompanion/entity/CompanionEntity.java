@@ -1600,13 +1600,21 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	}
 
 	private void tickAutoEquip() {
-		if (!this.isAutoEquipEnabled() || this.isCombatEngaged()) {
+		if (!this.isAutoEquipEnabled()) {
 			return;
 		}
 		if (this.tickCount - this.lastAutoEquipTick < 10) {
 			return;
 		}
 		this.lastAutoEquipTick = this.tickCount;
+		if (this.isCombatEngaged()) {
+			// Round-3 spec item 7: gear shuffling waits for the fight to
+			// end, but the totem must jump to the off-hand the moment
+			// health hits 8 — mid-fight is exactly when it counts.
+			this.autoEquipTotem();
+			this.syncSlot(EquipmentSlot.OFFHAND, SLOT_OFFHAND);
+			return;
+		}
 		this.autoEquipBestGear();
 	}
 

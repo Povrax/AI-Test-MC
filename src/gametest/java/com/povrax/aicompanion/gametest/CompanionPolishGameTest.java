@@ -750,6 +750,9 @@ public class CompanionPolishGameTest {
 		final int[] attempt = {0};
 		probe[0] = () -> {
 			attempt[0]++;
+			// This probe measures the yaw/runway gates only — an acquired
+			// neighbour target must never drag the low-ground ban in.
+			companion.setTarget(null);
 			if (!companion.onGround() || companion.getDeltaMovement().y > 0.01D) {
 				if (attempt[0] < 8) {
 					helper.runAfterDelay(5, probe[0]);
@@ -1229,6 +1232,10 @@ public class CompanionPolishGameTest {
 	public void autoTotemRaisesToTheOffHandAtLowHealth(GameTestHelper helper) {
 		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
 		companion.setAutoEquipEnabled(true);
+		// A live threat keeps combat engaged, which is exactly the state
+		// the totem must still raise in (spec item 7).
+		Zombie threat = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(7, 1, 4));
+		threat.setNoAi(true);
 		companion.getInventory().setItem(0, new ItemStack(Items.TOTEM_OF_UNDYING));
 		helper.assertFalse(companion.getInventory().getItem(CompanionEntity.SLOT_OFFHAND).is(Items.TOTEM_OF_UNDYING),
 				Component.literal("the totem must start in the backpack"));
@@ -1266,28 +1273,34 @@ public class CompanionPolishGameTest {
 		Zombie flat = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(6, 1, 4));
 		flat.setNoAi(true);
 		helper.runAfterDelay(10, () -> {
-			// Drop any path the goals laid down so both probes measure the
-			// heading gates themselves, not a stale destination.
+			helper.assertTrue(companion.onGround(),
+					Component.literal("the probe needs a settled body, delta="
+							+ companion.getDeltaMovement()));
+			// Drive the heading from explicit motion so neither probe can
+			// inherit a stale path or a stray acquired target.
 			companion.getNavigation().stop();
 			companion.setTarget(high);
-			companion.setYRot(yawToward(companion, high));
-			companion.setDeltaMovement(Vec3.ZERO);
+			Vec3 up = yawVector(companion, high);
+			companion.setYRot((float) Math.toDegrees(Math.atan2(-up.x, up.z)));
+			companion.setDeltaMovement(up.x * 0.30D, 0.0D, up.z * 0.30D);
 			helper.assertFalse(CompanionLocomotion.tryBhop(companion, 0.42),
 					Component.literal("a target 0.40+ blocks higher must ban the bhop"));
 			companion.getNavigation().stop();
-			companion.setTarget(flat);
-			companion.setYRot(yawToward(companion, flat));
-			companion.setDeltaMovement(Vec3.ZERO);
+			companion.setTarget(null);
+			Vec3 level = yawVector(companion, flat);
+			companion.setYRot((float) Math.toDegrees(Math.atan2(-level.x, level.z)));
+			companion.setDeltaMovement(level.x * 0.30D, 0.0D, level.z * 0.30D);
 			helper.assertTrue(CompanionLocomotion.tryBhop(companion, 0.42),
 					Component.literal("the level control hop must still fire"));
 			helper.succeed();
 		});
 	}
 
-	private static float yawToward(LivingEntity from, LivingEntity to) {
+	private static Vec3 yawVector(LivingEntity from, LivingEntity to) {
 		double dx = to.getX() - from.getX();
 		double dz = to.getZ() - from.getZ();
-		return (float) Math.toDegrees(Math.atan2(-dx, dz));
+		double length = Math.hypot(dx, dz);
+		return new Vec3(dx / length, 0.0D, dz / length);
 	}
 
 	/** Minimal ValueOutput that records the primitive save data for assertions. */
