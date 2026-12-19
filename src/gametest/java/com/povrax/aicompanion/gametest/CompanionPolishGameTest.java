@@ -1257,7 +1257,7 @@ public class CompanionPolishGameTest {
 	}
 
 	/** Item 8: the low-ground ban refuses the hop; the level control fires. */
-	@GameTest(maxTicks = 40)
+	@GameTest(maxTicks = 60)
 	public void bhopBansTheLowGroundAndKeepsTheControlHop(GameTestHelper helper) {
 		helper.assertTrue(Math.abs(CompanionLocomotion.BHOP_FORWARD_SPEED - 0.375D) < 1.0E-9
 						&& Math.abs(CompanionLocomotion.HEAD_HIT_MAX_SPEED - 0.462D) < 1.0E-9,
@@ -1267,15 +1267,29 @@ public class CompanionPolishGameTest {
 				Component.literal("the runway gates must stay 5.5 blocks / 20 degrees"));
 
 		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
+		// PASSIVE keeps the combat goal out of the probe: the gates under
+		// test must be measured on a settled body, not mid chase-hop.
+		companion.setCombatMode(CompanionEntity.COMBAT_MODE_PASSIVE);
 		helper.setBlock(helper.absolutePos(new BlockPos(3, 2, 3)), Blocks.STONE);
 		Zombie high = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(3, 3, 3));
 		high.setNoAi(true);
 		Zombie flat = helper.spawn(EntityTypes.ZOMBIE, new BlockPos(6, 1, 4));
 		flat.setNoAi(true);
-		helper.runAfterDelay(10, () -> {
-			helper.assertTrue(companion.onGround(),
-					Component.literal("the probe needs a settled body, delta="
-							+ companion.getDeltaMovement()));
+
+		Runnable[] probe = new Runnable[1];
+		final int[] attempt = {0};
+		probe[0] = () -> {
+			attempt[0]++;
+			if (!companion.onGround() || companion.getDeltaMovement().y > 0.01D) {
+				if (attempt[0] < 6) {
+					helper.runAfterDelay(5, probe[0]);
+					return;
+				}
+				helper.assertFalse(true, Component.literal(
+						"the companion never settled enough to probe the bhop gate, delta="
+								+ companion.getDeltaMovement()));
+				return;
+			}
 			// Drive the heading from explicit motion so neither probe can
 			// inherit a stale path or a stray acquired target.
 			companion.getNavigation().stop();
@@ -1293,7 +1307,8 @@ public class CompanionPolishGameTest {
 			helper.assertTrue(CompanionLocomotion.tryBhop(companion, 0.42),
 					Component.literal("the level control hop must still fire"));
 			helper.succeed();
-		});
+		};
+		helper.runAfterDelay(6, probe[0]);
 	}
 
 	private static Vec3 yawVector(LivingEntity from, LivingEntity to) {
