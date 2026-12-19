@@ -2454,7 +2454,7 @@ public class CompanionCombatGoal extends Goal {
 		for (Monster monster : this.companion.level().getEntitiesOfClass(
 				Monster.class, box,
 				m -> m.isAlive() && (Object) m != (Object) this.companion && !m.isPassenger())) {
-			String id = BuiltInRegistries.ITEM.getKey(m.getMainHandItem().getItem()).getPath();
+			String id = BuiltInRegistries.ITEM.getKey(monster.getMainHandItem().getItem()).getPath();
 			if (id.endsWith("_axe")) {
 				return monster;
 			}
