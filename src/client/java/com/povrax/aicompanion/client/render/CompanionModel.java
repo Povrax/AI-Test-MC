@@ -54,7 +54,7 @@ public class CompanionModel extends HumanoidModel<CompanionRenderState> {
 	 * hovering above the chair — 11.8F plants head, body, arms and legs
 	 * flush with the seat.
 	 */
-	private static final float SEATED_DROP = 11.8F;
+	public static final float SEATED_DROP = 11.8F;
 
 	@Override
 	public void setupAnim(CompanionRenderState state) {
@@ -115,11 +115,16 @@ public class CompanionModel extends HumanoidModel<CompanionRenderState> {
 		}
 
 		// Gentle procedural idle: breathing and a slight sway so it never looks frozen.
-		float age = state.ageInTicks;
-		float breathe = Mth.sin(age * 0.09F) * 0.025F;
-		this.body.yRot += Mth.sin(age * 0.05F) * 0.03F;
-		this.rightArm.zRot += breathe;
-		this.leftArm.zRot -= breathe;
+		// Round-3 spec item 2: skipped in glide — the vanilla fall-flying
+		// pose (horizontal body, full wing/arm spread) must survive intact,
+		// so no idle sway may bend it while the companion is airborne.
+		if (!state.isFallFlying) {
+			float age = state.ageInTicks;
+			float breathe = Mth.sin(age * 0.09F) * 0.025F;
+			this.body.yRot += Mth.sin(age * 0.05F) * 0.03F;
+			this.rightArm.zRot += breathe;
+			this.leftArm.zRot -= breathe;
+		}
 
 		// Emote animation: applied as offsets on top of the pose left by super.setupAnim.
 		if (state.isEmoting) {

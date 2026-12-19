@@ -1333,8 +1333,18 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	private static final int ELYTRA_TRAIL_INTERVAL_TICKS = 5;
 	/** Kept breadcrumbs — 48 samples x 5 ticks covers a long glide. */
 	private static final int ELYTRA_TRAIL_MAX_POINTS = 48;
-	/** Breadcrumb steering awareness (spec item 10b): 96 blocks. */
-	private static final double ELYTRA_TRAIL_RANGE = 96.0D;
+	/**
+	 * Breadcrumb steering awareness (spec item 10b): was 96 blocks, raised
+	 * to 160 by round-3 spec item 2 so the companion never loses track of
+	 * a flying owner who has pulled far ahead.
+	 */
+	private static final double ELYTRA_TRAIL_RANGE = 160.0D;
+	/** Round-3 spec item 2: closing distance (blocks) that triggers the S-turn weave. */
+	public static final double ELYTRA_WEAVE_DISTANCE = 10.0D;
+	/** Round-3 spec item 2: sinusoidal yaw weave amplitude (±22°). */
+	public static final float ELYTRA_WEAVE_AMPLITUDE = 22.0F;
+	/** Round-3 spec item 2: nose-up air-brake pitch held during the weave. */
+	public static final float ELYTRA_WEAVE_BRAKE_PITCH = -10.0F;
 	/** Forward lookahead that triggers the pre-touchdown flare. */
 	public static final double ELYTRA_LOOKAHEAD_BLOCKS = 8.0D;
 	/** Round-2 spec item 10: breadcrumbs closer than this are dead weight. */
@@ -1473,6 +1483,18 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		float targetYaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
 		float targetPitch = horizontal < 1.0E-3 ? 0.0F
 				: (float) -Math.toDegrees(Math.atan2(dy, horizontal));
+		// Round-3 spec item 2: inside 10 blocks of the owner and moving
+		// faster than them, steering straight at the waypoint converts the
+		// glide into a tight circling orbit. Weave instead: a sinusoidal
+		// ±22° yaw S-turn plus a -10° nose-up air-brake that bleeds the
+		// surplus speed off while the companion settles onto the owner's
+		// line.
+		double speed = Math.hypot(this.getDeltaMovement().x, this.getDeltaMovement().z);
+		double ownerSpeed = Math.hypot(owner.getDeltaMovement().x, owner.getDeltaMovement().z);
+		if (this.distanceTo(owner) < ELYTRA_WEAVE_DISTANCE && speed > ownerSpeed) {
+			targetYaw += ELYTRA_WEAVE_AMPLITUDE * (float) Math.sin(this.tickCount * 0.3D);
+			targetPitch = ELYTRA_WEAVE_BRAKE_PITCH;
+		}
 		// Round-2 spec item 10: pitch toward the owner inside ±15° and
 		// never swing the body more than 10° in a single tick — the old
 		// 25% lerp could snap 90°+ and spin the glide in place.

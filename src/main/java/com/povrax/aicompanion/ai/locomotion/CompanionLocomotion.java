@@ -41,6 +41,15 @@ public final class CompanionLocomotion {
 	public static final double JUMP_SPEED_GAP_3 = 0.40;
 	public static final double JUMP_SPEED_STEP_UP = 0.22;
 	/**
+	 * Round-3 spec item 4: a gap jump may only launch once the companion
+	 * stands within this many blocks of the takeoff block's outer edge
+	 * along the heading — walk to the lip first. Firing from mid-block
+	 * launched the jump too early and sailed into the near wall.
+	 */
+	public static final double TAKEOFF_LIP_DISTANCE = 0.45;
+	/** Round-3 spec item 4: per-tick forward push while walking to the lip. */
+	private static final double WALK_TO_LIP_SPEED = 0.12D;
+	/**
 	 * Phase 6 polish (spec 1.21.4 item 3): forward component of a
 	 * deliberate sprint-jump. The launch is the vanilla shape — 0.42 Y
 	 * plus 0.36 blocks/tick of horizontal — so chained hops actually
@@ -149,6 +158,60 @@ public final class CompanionLocomotion {
 		return gapLength >= 1;
 	}
 
+	/**
+	 * Round-3 spec item 4: distance along {@code heading} from
+	 * {@code (x, z)} to the outer edge of the takeoff block
+	 * {@code feet} — the ray exit distance through the block's square
+	 * cross-section. Zero or negative means the companion already
+	 * stands on or past the lip.
+	 */
+	public static double takeoffLipDistance(BlockPos feet, double x, double z, Vec3 heading) {
+		double hx = heading.x;
+		double hz = heading.z;
+		double length = Math.hypot(hx, hz);
+		if (length < 1.0E-4) {
+			return Double.MAX_VALUE;
+		}
+		hx /= length;
+		hz /= length;
+		double exit = Double.MAX_VALUE;
+		if (hx > 1.0E-4) {
+			exit = Math.min(exit, (feet.getX() + 1 - x) / hx);
+		} else if (hx < -1.0E-4) {
+			exit = Math.min(exit, (x - feet.getX()) / -hx);
+		}
+		if (hz > 1.0E-4) {
+			exit = Math.min(exit, (feet.getZ() + 1 - z) / hz);
+		} else if (hz < -1.0E-4) {
+			exit = Math.min(exit, (z - feet.getZ()) / -hz);
+		}
+		return exit;
+	}
+
+	/** True when the companion stands on the launch lip (spec item 4). */
+	public static boolean atTakeoffLip(BlockPos feet, double x, double z, Vec3 heading) {
+		return takeoffLipDistance(feet, x, z, heading) <= TAKEOFF_LIP_DISTANCE;
+	}
+
+	/**
+	 * Round-3 spec item 4: gentle forward push toward the lip while the
+	 * launch is still gated. Path nodes sit at block centres, so without
+	 * it the companion can stall a few centimetres short of the
+	 * 0.45-block window and never jump at all.
+	 */
+	private static void walkToTakeoffLip(CompanionEntity companion, Vec3 heading) {
+		if (companion.isMovementLocked()) {
+			return;
+		}
+		double length = Math.hypot(heading.x, heading.z);
+		if (length < 1.0E-4) {
+			return;
+		}
+		double scale = WALK_TO_LIP_SPEED / length;
+		Vec3 motion = companion.getDeltaMovement();
+		companion.setDeltaMovement(motion.x + heading.x * scale, motion.y, motion.z + heading.z * scale);
+	}
+
 	private int airBoostTicks = 0;
 	private int jumpCooldown = 0;
 	private int hazardScanCooldown = 0;
@@ -253,20 +316,29 @@ public final class CompanionLocomotion {
 				HazardScanner.GapResult gap = HazardScanner.scanGap(companion.level(), feet, heading);
 				if (gap.jump()) {
 					if (landingBrakeApplies(gap.gapLength())) {
-						// Aim straight at the landing block's centre (x+0.5,
-						// z+0.5): diagonal approaches must not keep their
-						// raw motion heading and miss the landing column.
-						// Phase 6 polish (spec 1.21.4 item 10a): pass the true
-						// Euclidean takeoff->landing distance so diagonal hops
-						// scale their horizontal speed to hypot(dx, dz).
-						double euclidean = Math.hypot(
-								gap.landing().getX() - feet.getX(),
-								gap.landing().getZ() - feet.getZ());
-						this.launch(companion,
-								headingTowardLanding(companion, gap.landing(), heading),
-								gap.gapLength(), false, euclidean);
-						tracker.record(tick, "parkour",
-								"gap jump (" + gap.gapLength() + " blocks) -> " + gap.landing().toShortString());
+						// Round-3 spec item 4: launch only from the lip — the
+						// takeoff block's outer edge must be within 0.45
+						// blocks along the heading. From further back the
+						// companion walks to the lip first (gentle nudge),
+						// then the launch fires at the exact gap speed.
+						if (atTakeoffLip(feet, companion.getX(), companion.getZ(), heading)) {
+							// Aim straight at the landing block's centre (x+0.5,
+							// z+0.5): diagonal approaches must not keep their
+							// raw motion heading and miss the landing column.
+							// Phase 6 polish (spec 1.21.4 item 10a): pass the true
+							// Euclidean takeoff->landing distance so diagonal hops
+							// scale their horizontal speed to hypot(dx, dz).
+							double euclidean = Math.hypot(
+									gap.landing().getX() - feet.getX(),
+									gap.landing().getZ() - feet.getZ());
+							this.launch(companion,
+									headingTowardLanding(companion, gap.landing(), heading),
+									gap.gapLength(), false, euclidean);
+							tracker.record(tick, "parkour",
+									"gap jump (" + gap.gapLength() + " blocks) -> " + gap.landing().toShortString());
+						} else {
+							walkToTakeoffLip(companion, heading);
+						}
 					} else {
 						// +1 step-up: aim straight at the ledge centre (kills
 						// lateral strafe velocity) — no boost, no landing brake.

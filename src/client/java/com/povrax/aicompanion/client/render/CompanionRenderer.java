@@ -10,6 +10,7 @@ import net.minecraft.client.renderer.entity.ArmorModelSet;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.client.renderer.entity.HumanoidMobRenderer;
 import net.minecraft.client.renderer.entity.layers.HumanoidArmorLayer;
+import net.minecraft.client.renderer.entity.layers.WingsLayer;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.HumanoidArm;
 
@@ -37,6 +38,13 @@ public class CompanionRenderer extends HumanoidMobRenderer<CompanionEntity, Comp
 		addLayer(new HumanoidArmorLayer<>(this,
 				ArmorModelSet.bake(ModelLayers.PLAYER_ARMOR, context.getModelSet(), CompanionModel::new),
 				context.getEquipmentRenderer()));
+		// Round-3 spec item 2: the base HumanoidMobRenderer already
+		// attaches the vanilla WingsLayer (elytra), which renders from the
+		// untouched entity origin and leaves a worn Elytra floating above
+		// the seated back. Swap it for the companion's own copy that drops
+		// with the seated pose (remove first — ours is a WingsLayer too).
+		this.layers.removeIf(layer -> layer instanceof WingsLayer<?, ?>);
+		addLayer(new CompanionWingsLayer(this, context.getModelSet(), context.getEquipmentRenderer()));
 		// Phase 5 (spec 5A item 6): arrows that struck the companion stay
 		// visibly embedded — the vanilla StuckInBodyLayer is bound to the
 		// Avatar/Player render state, so this custom layer retypes it for
