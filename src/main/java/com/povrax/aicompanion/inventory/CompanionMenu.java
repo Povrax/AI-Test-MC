@@ -14,6 +14,8 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.item.ShieldItem;
 import net.minecraft.world.item.equipment.Equippable;
 
 /**
@@ -135,7 +137,14 @@ public class CompanionMenu extends AbstractContainerMenu {
 			} else {
 				EquipmentSlot armor = armorSlotOf(stack);
 				boolean moved;
-				if (armor != null) {
+				if (stack.getItem() instanceof ShieldItem || stack.is(Items.TOTEM_OF_UNDYING)) {
+					// Round-3 spec item 7: shields and totems route straight
+					// to the off-hand (equipment ordinal 5 = menu index 32)
+					// — never into the backpack as filler.
+					int offhand = COMPANION_SLOT_COUNT - 1;
+					moved = this.moveItemStackTo(stack, offhand, offhand + 1, false)
+							|| this.moveItemStackTo(stack, EQUIPMENT_SLOT_COUNT, COMPANION_SLOT_COUNT, false);
+				} else if (armor != null) {
 					int armorIndex = armorMenuIndex(armor);
 					moved = this.moveItemStackTo(stack, armorIndex, armorIndex + 1, false)
 							|| this.moveItemStackTo(stack, EQUIPMENT_SLOT_COUNT, COMPANION_SLOT_COUNT, false);

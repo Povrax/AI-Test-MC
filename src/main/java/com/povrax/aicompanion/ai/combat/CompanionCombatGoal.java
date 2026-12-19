@@ -139,6 +139,14 @@ public class CompanionCombatGoal extends Goal {
 	 * no Mace slam, no shield drop — until the fuse is out.
 	 */
 	public static final double CREEPER_DEFENCE_RANGE = 5.5;
+	/** Round-3 spec item 7: swell above this inside CREEPER_DEFENCE_RANGE forbids melee. */
+	public static final float CREEPER_MELEE_SWELL = 0.45F;
+	/** Round-3 spec item 7: never present a shield to an axe inside this range (100-tick stun). */
+	public static final double AXE_SHIELD_STUN_RANGE = 3.6;
+	/** Round-3 spec item 7: backward S-tap held after a creeper strike. */
+	public static final int CREEPER_S_TAP_TICKS = 4;
+	/** Round-3 spec item 7: sprint-reset (W-tap) held after every strike. */
+	public static final int W_TAP_TICKS = 2;
 	/** Fuse progress at which the strict defence latches (spec item 4). */
 	private static final float CREEPER_FUSE_HOT_SWELL = 0.15F;
 	/** Arrows landing inside this many ticks always win the shield (spec item 4). */
@@ -215,6 +223,13 @@ public class CompanionCombatGoal extends Goal {
 
 	private final CompanionEntity companion;
 	private int attackCooldown = 0;
+	/** Round-3 spec item 7: ticks left in the W-tap sprint reset. */
+	private int wTapTicks = 0;
+	/** Round-3 spec item 7: ticks left in the backward S-tap after a creeper hit. */
+	private int sTapTicks = 0;
+	/** Round-3 spec item 7: a backpack axe swapped into the main hand for one shield-stun tick. */
+	private boolean axeStunSwap = false;
+	private int axeStunSwapSlot = -1;
 	private int fleeTicks = 0;
 	private int fleeRepathCooldown = 0;
 	/**
@@ -412,6 +427,29 @@ public class CompanionCombatGoal extends Goal {
 	private void tickTactics() {
 		CompanionDebugTracker tracker = this.getTracker();
 		int tick = this.companion.tickCount;
+		// Round-3 spec item 7: spacing taps run every tick of the fight —
+		// the W-tap holds the sprint reset for 2 ticks after a strike, the
+		// S-tap walks the companion 4 ticks backward off a struck creeper,
+		// and a shield-stun axe goes straight back into the backpack.
+		if (this.wTapTicks > 0) {
+			this.wTapTicks--;
+			this.companion.setSprinting(false);
+		}
+		if (this.sTapTicks > 0) {
+			this.sTapTicks--;
+			Vec3 away = this.companion.getLookAngle();
+			double awayLength = Math.hypot(away.x, away.z);
+			if (awayLength > 1.0E-3D) {
+				Vec3 stepBack = this.companion.getDeltaMovement();
+				this.companion.setDeltaMovement(
+						stepBack.x - away.x / awayLength * 0.22D,
+						stepBack.y,
+						stepBack.z - away.z / awayLength * 0.22D);
+			}
+		}
+		if (this.axeStunSwap) {
+			this.finishAxeShieldStun();
+		}
 		LivingEntity target = this.companion.getTarget();
 		if (target == null || !target.isAlive()) {
 			// Round-3 spec item 3: acquire the next hostile on the EXACT
@@ -826,7 +864,9 @@ public class CompanionCombatGoal extends Goal {
 		// 5.5 blocks strictly forbids melee — no swing, no crit hop, no
 		// shield drop. updateShield() already holds the shield up and
 		// faces the fuse; the mode machine normally answers with FLEE.
-		if (this.creeperFuseLive(CREEPER_DEFENCE_RANGE, CREEPER_FUSE_HOT_SWELL)) {
+		// Round-3 spec item 7: swell above 0.45 inside 5.5 blocks ends
+		// melee — face the fuse and let updateShield() hold the guard.
+		if (this.creeperFuseLive(CREEPER_DEFENCE_RANGE, CREEPER_MELEE_SWELL)) {
 			recordModeThrottled(tracker, tick, "armed creeper within "
 					+ CREEPER_DEFENCE_RANGE + " — melee forbidden");
 			return;
@@ -843,8 +883,10 @@ public class CompanionCombatGoal extends Goal {
 		Vec3 aimPoint = CombatTactics.closestPointOnBox(
 				target.getBoundingBox(), this.companion.getEyePosition());
 		this.companion.getLookControl().setLookAt(aimPoint.x, aimPoint.y, aimPoint.z, 30.0F, 30.0F);
-		double reach = this.companion.position()
-				.distanceTo(target.getBoundingBox().getCenter());
+		// Round-3 spec item 7: 1.9+ reach — eye-to-AABB distance held
+		// inside the 2.75..2.96 melee band instead of feet-to-centre.
+		double reach = Math.max(2.75D, Math.min(2.96D,
+				Math.sqrt(target.getBoundingBox().distanceToSqr(this.companion.getEyePosition()))));
 		double attackRange = CombatTactics.attackRangeFor(this.companion.getItemInHand(InteractionHand.MAIN_HAND));
 		boolean spearReach = attackRange > CombatTactics.ATTACK_RANGE;
 		// Phase 6 polish (spec 1.21.4 item 9a): with a MaceItem in hand a
@@ -859,9 +901,9 @@ public class CompanionCombatGoal extends Goal {
 				&& target.getY() < this.companion.getY() - 0.5D;
 		// The smash window is always capped at 3.8 blocks (a mace's own
 		// melee band is 2.9, so the cap only ever tightens a lunge).
-		double strikeRange = maceInHand
-				? Math.min(attackRange, MACE_DROP_SMASH_RANGE)
-				: attackRange;
+		// Round-3 spec item 7: the smash band is the drop window itself —
+		// a mace outside a real fall keeps its normal melee reach.
+		double strikeRange = maceDropStrike ? MACE_DROP_SMASH_RANGE : attackRange;
 		double healthRatio = this.companion.getHealth() / this.companion.getMaxHealth();
 		if (reach <= strikeRange && this.companion.getSensing().hasLineOfSight(target)) {
 			// Round-3 spec item 6: no flat-ground super-jump any more. The
@@ -902,10 +944,17 @@ public class CompanionCombatGoal extends Goal {
 			// Phase 6 (spec 6 item 5): the authentic vanilla critical rule —
 		// airborne AND already accumulating fall distance. A blow thrown on
 		// the way up, or flat on the ground, stays a normal hit.
+		// Round-3 spec item 7: never crit a target standing 0.40+
+		// blocks higher — the blow would sail over them. Fleeing,
+		// wall-pinned and item-using windows keep their crit.
+		boolean highTarget = target.getY() >= this.companion.getY() + 0.40D;
 		boolean crit = healthRatio > 0.50D
 				&& this.companion.getDeltaMovement().y < -0.05D
 				&& !this.companion.onGround()
-				&& (this.companion.fallDistance > 0.0F || this.critHopPending);
+				&& (this.companion.fallDistance > 0.0F || this.critHopPending)
+				&& (!highTarget || this.fleeTicks > 0
+						|| this.companion.horizontalCollision
+						|| this.companion.isUsingItem());
 			if (crit) {
 				this.doCritStrike(target, tracker, tick);
 				// Phase 6 polish (spec 1.21.4 item 7a): hit-and-retreat.
@@ -925,7 +974,18 @@ public class CompanionCombatGoal extends Goal {
 				this.companion.resetFallDistance();
 			}
 			this.critHopPending = false;
-			this.attackCooldown = ATTACK_COOLDOWN_TICKS;
+			// Round-3 spec item 7: dynamic cooldown — 88% of the
+			// max(5, 20 / attack-speed) cycle: 11 sword, 16 trident,
+			// 18-20 axe, ~30 mace, 5 bare-handed.
+			this.attackCooldown = strikeDelayFor(this.companion.getMainHandItem());
+			this.wTapTicks = W_TAP_TICKS;
+			if (target instanceof Creeper) {
+				// Round-3 spec item 7: strike at 2.90 then S-tap back.
+				this.sTapTicks = CREEPER_S_TAP_TICKS;
+				tracker.record(tick, "attack", "creeper struck — S-tap back "
+						+ CREEPER_S_TAP_TICKS + " ticks");
+			}
+			this.beginAxeShieldStun(target, tracker, tick);
 			// Hunger (spec item 9): landing a blow burns exhaustion.
 			this.companion.getFoodData().addExhaustion(0.1F);
 			this.sweepClusterKnockback(tracker, tick);
@@ -1846,6 +1906,22 @@ public class CompanionCombatGoal extends Goal {
 		// + Phase 6 spec 6 item 3): never interrupt a 32-tick eat, a
 		// 20-tick bow draw or a crossbow charge.
 		if (this.companion.isConsuming()) {
+			// Round-3 spec item 7: an armed creeper or an arrow 6 ticks
+			// out outranks the snack — drop it and raise instead.
+			AbstractArrow incoming = this.nearestIncomingArrow();
+			boolean urgent = this.creeperFuseLive(CREEPER_DEFENCE_RANGE, CREEPER_FUSE_HOT_SWELL)
+					|| (incoming != null && this.arrowImpactTicks(incoming) <= 6.0D);
+			if (!urgent) {
+				return;
+			}
+			this.companion.stopUsingItem();
+		}
+		// Round-3 spec item 7: an axe inside 3.6 blocks disables the
+		// shield for 100 ticks on contact — never present it there.
+		if (this.nearestAxeWielder(AXE_SHIELD_STUN_RANGE) != null) {
+			if (this.companion.isUsingItem()) {
+				this.companion.stopUsingItem();
+			}
 			return;
 		}
 		if (this.companion.isUsingItem() && this.isRangedWeapon(this.companion.getUseItem())) {
@@ -2177,8 +2253,10 @@ public class CompanionCombatGoal extends Goal {
 		Level level = this.companion.level();
 		ThrownSplashPotion potion = new ThrownSplashPotion(level, this.companion,
 				stack.copyWithCount(1));
-		// Pitch straight down (spec: pitch = 90.0F) so it pops at the feet.
-		potion.shootFromRotation(this.companion, 90.0F, this.companion.getYRot(), 0.0F, 0.6F, 1.0F);
+		// Round-3 spec item 7: straight down at rest, a flatter 68-degree
+		// arc while sprinting so the splash lands ahead of the run line.
+		float pitch = this.companion.isSprinting() ? 68.0F : 90.0F;
+		potion.shootFromRotation(this.companion, pitch, this.companion.getYRot(), 0.0F, 0.6F, 1.0F);
 		level.addFreshEntity(potion);
 	}
 
@@ -2333,6 +2411,121 @@ public class CompanionCombatGoal extends Goal {
 		double dx = x - this.companion.getX();
 		double dz = z - this.companion.getZ();
 		this.faceYaw((float) Math.toDegrees(Math.atan2(-dx, dz)));
+	}
+
+	/**
+	 * Round-3 spec item 7: dynamic 1.9+ cooldown — the full cycle is
+	 * {@code max(5, (int)(20 / ATTACK_SPEED))} ticks and the blow leaves
+	 * at {@code ceil(88% of it)}: 11 sword, 16 trident, 18-20 axe,
+	 * ~30 mace, 5 bare-handed (attack speed 4.0).
+	 */
+	private static int strikeDelayFor(ItemStack stack) {
+		int cycle = Math.max(5, (int) Math.floor(20.0 / attackSpeedFor(stack)));
+		return Math.max(1, (int) Math.ceil(cycle * 0.88D));
+	}
+
+	/** Vanilla player attack speed for the held weapon (spec item 7). */
+	private static double attackSpeedFor(ItemStack stack) {
+		String id = BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath();
+		if (id.equals("mace")) {
+			return 0.6;
+		}
+		if (id.equals("trident")) {
+			return 1.1;
+		}
+		if (id.endsWith("_axe")) {
+			return 1.0;
+		}
+		if (id.endsWith("_sword")) {
+			return 1.6;
+		}
+		if (id.endsWith("_pickaxe")) {
+			return 1.2;
+		}
+		if (id.endsWith("_shovel") || id.endsWith("_hoe")) {
+			return 1.0;
+		}
+		return 4.0;
+	}
+
+	/** Round-3 spec item 7: nearest live axe-wielder inside {@code range}. */
+	private @Nullable LivingEntity nearestAxeWielder(double range) {
+		AABB box = this.companion.getBoundingBox().inflate(range);
+		for (Monster monster : this.companion.level().getEntitiesOfClass(
+				Monster.class, box,
+				m -> m.isAlive() && (Object) m != (Object) this.companion && !m.isPassenger())) {
+			String id = BuiltInRegistries.ITEM.getKey(m.getMainHandItem().getItem()).getPath();
+			if (id.endsWith("_axe")) {
+				return monster;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Round-3 spec item 7: 1-tick shield-stun swap. When the enemy is
+	 * behind a shield, a backpack axe takes the main hand for exactly one
+	 * strike — the blow strips the shield (vanilla's 100-tick stun) — and
+	 * the original weapon returns on the very next tick.
+	 */
+	private void beginAxeShieldStun(LivingEntity target, CompanionDebugTracker tracker, int tick) {
+		if (this.axeStunSwap || !target.isBlocking()) {
+			return;
+		}
+		int axeSlot = -1;
+		for (int slot = 0; slot < CompanionEntity.INVENTORY_SIZE; slot++) {
+			if (slot == CompanionEntity.SLOT_MAINHAND) {
+				continue;
+			}
+			String id = BuiltInRegistries.ITEM.getKey(
+					this.companion.getInventory().getItem(slot).getItem()).getPath();
+			if (id.endsWith("_axe")) {
+				axeSlot = slot;
+				break;
+			}
+		}
+		if (axeSlot < 0) {
+			return;
+		}
+		this.axeStunSwapSlot = axeSlot;
+		this.axeStunSwap = true;
+		target.stopUsingItem();
+		tracker.record(tick, "attack",
+				"axe shield-stun swap — 1 tick (100-tick stun)");
+	}
+
+	/** Round-3 spec item 7: returns the displaced weapon after the stun tick. */
+	private void finishAxeShieldStun() {
+		if (!this.axeStunSwap) {
+			return;
+		}
+		this.axeStunSwap = false;
+		int slot = this.axeStunSwapSlot;
+		this.axeStunSwapSlot = -1;
+		if (slot < 0) {
+			return;
+		}
+		var inventory = this.companion.getInventory();
+		ItemStack axe = inventory.getItem(slot);
+		ItemStack weapon = inventory.getItem(CompanionEntity.SLOT_MAINHAND);
+		inventory.setItem(slot, weapon);
+		inventory.setItem(CompanionEntity.SLOT_MAINHAND, axe);
+		inventory.setChanged();
+	}
+
+	/** Round-3 spec item 7: an ally inside the sweep cluster blocks the sweep. */
+	private boolean friendlyProtectedInCluster() {
+		AABB box = this.companion.getBoundingBox().inflate(CLUSTER_RADIUS);
+		for (LivingEntity entity : this.companion.level().getEntitiesOfClass(LivingEntity.class, box,
+				candidate -> candidate.isAlive() && candidate != this.companion)) {
+			if ((Object) entity == (Object) this.companion.getTarget()) {
+				continue;
+			}
+			if (entity instanceof CompanionEntity || entity == this.companion.getOwner()) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/** Sets yRot / yHeadRot / yBodyRot in one shot (spec 5A item 2). */
@@ -3055,6 +3248,13 @@ public class CompanionCombatGoal extends Goal {
 	 * velocity and a 0.15 Y lift.
 	 */
 	private void sweepClusterKnockback(CompanionDebugTracker tracker, int tick) {
+		// Round-3 spec item 7: a sweep is a SWORD technique — never while
+		// sprinting, and never through an ally the companion protects.
+		if (GearScoring.weaponTier(this.companion.getMainHandItem()) != GearScoring.TIER_SWORD
+				|| this.companion.isSprinting()
+				|| this.friendlyProtectedInCluster()) {
+			return;
+		}
 		AABB box = this.companion.getBoundingBox().inflate(CLUSTER_RADIUS);
 		Vec3 look = this.companion.getLookAngle();
 		double fx = look.x;

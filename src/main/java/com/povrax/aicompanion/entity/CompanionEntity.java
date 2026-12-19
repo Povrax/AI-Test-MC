@@ -47,7 +47,10 @@ import net.minecraft.world.entity.EntityDimensions;
 import net.minecraft.world.entity.EntityReference;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityType;
+import com.povrax.aicompanion.network.CompanionNetwork;
+
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.monster.Creeper;
 import net.minecraft.world.entity.projectile.FireworkRocketEntity;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.food.FoodProperties;
@@ -1162,6 +1165,17 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 				this.updateEmoteAnimationState();
 				this.applyEmotePose();
 			} else {
+				// Round-3 spec item 7: state heartbeat — the companion
+				// panel refreshes every 20 ticks instead of only after a
+				// chat exchange, so health/stance/gear never go stale.
+				if (this.tickCount % 20 == 0) {
+					for (Player player : this.level().players()) {
+						if (player instanceof ServerPlayer serverPlayer
+								&& this.distanceTo(player) <= 64.0F) {
+							CompanionNetwork.sendCompanionState(serverPlayer, this);
+						}
+					}
+				}
 				int remaining = this.getEmoteTicks();
 				if (remaining > 0) {
 					this.entityData.set(DATA_EMOTE_TICKS, remaining - 1);
@@ -1940,13 +1954,108 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 		if (this.level() == null || this.level().isClientSide()) {
 			return;
 		}
-		this.setItemSlot(EquipmentSlot.HEAD, this.inventory.getItem(SLOT_HEAD).copy());
-		this.setItemSlot(EquipmentSlot.CHEST, this.inventory.getItem(SLOT_CHEST).copy());
-		this.setItemSlot(EquipmentSlot.LEGS, this.inventory.getItem(SLOT_LEGS).copy());
-		this.setItemSlot(EquipmentSlot.FEET, this.inventory.getItem(SLOT_FEET).copy());
-		this.setItemSlot(EquipmentSlot.MAINHAND, this.inventory.getItem(SLOT_MAINHAND).copy());
-		this.setItemSlot(EquipmentSlot.OFFHAND, this.inventory.getItem(SLOT_OFFHAND).copy());
+		// Round-3 spec item 7: only touch a slot whose equipment actually
+		// differs — six unconditional setItemSlot calls re-synced identical
+		// stacks every tick. Auto-totem and the elytra/chestplate trade run
+		// first so their result is what gets equipped.
+		this.autoEquipTotem();
+		this.swapElytraForChestplate();
+		this.syncSlot(EquipmentSlot.HEAD, SLOT_HEAD);
+		this.syncSlot(EquipmentSlot.CHEST, SLOT_CHEST);
+		this.syncSlot(EquipmentSlot.LEGS, SLOT_LEGS);
+		this.syncSlot(EquipmentSlot.FEET, SLOT_FEET);
+		this.syncSlot(EquipmentSlot.MAINHAND, SLOT_MAINHAND);
+		this.syncSlot(EquipmentSlot.OFFHAND, SLOT_OFFHAND);
 		updateEquipmentAttributes();
+	}
+
+	/** Round-3 spec item 7: equips the backpack stack only when it differs. */
+	private void syncSlot(EquipmentSlot slot, int inventorySlot) {
+		ItemStack stack = this.inventory.getItem(inventorySlot);
+		if (!ItemStack.matches(this.getItemBySlot(slot), stack)) {
+			this.setItemSlot(slot, stack.copy());
+		}
+	}
+
+	/**
+	 * Round-3 spec item 7: auto-totem — a totem jumps from the backpack
+	 * into {@link #SLOT_OFFHAND} at 8 health or below, or while a primed
+	 * Creeper stands within 5.5 blocks.
+	 */
+	private void autoEquipTotem() {
+		boolean danger = this.getHealth() <= 8.0F;
+		if (!danger) {
+			danger = !this.level().getEntitiesOfClass(Creeper.class,
+					this.getBoundingBox().inflate(5.5D),
+					creeper -> creeper.isAlive() && creeper.getSwelling(1.0F) > 0.1F).isEmpty();
+		}
+		if (!danger) {
+			return;
+		}
+		ItemStack off = this.inventory.getItem(SLOT_OFFHAND);
+		if (off.is(Items.TOTEM_OF_UNDYING)) {
+			return;
+		}
+		for (int slot = 0; slot < SLOT_HEAD; slot++) {
+			ItemStack stack = this.inventory.getItem(slot);
+			if (stack.is(Items.TOTEM_OF_UNDYING)) {
+				ItemStack totem = stack.copyWithCount(1);
+				stack.shrink(1);
+				this.inventory.setItem(SLOT_OFFHAND, totem);
+				this.inventory.setChanged();
+				this.debugTracker.record(this.tickCount, "gear",
+						"auto-totem raised to the off-hand");
+				return;
+			}
+		}
+	}
+
+	/**
+	 * Round-3 spec item 7: the Elytra and the best chestplate trade places
+	 * on takeoff and landing — gliding wears the wings, the ground wears
+	 * the armour.
+	 */
+	private void swapElytraForChestplate() {
+		boolean gliding = this.isFallFlying();
+		ItemStack chest = this.inventory.getItem(SLOT_CHEST);
+		boolean wearingWings = LivingEntity.canGlideUsing(chest, EquipmentSlot.CHEST);
+		if (gliding == wearingWings) {
+			return;
+		}
+		if (gliding) {
+			for (int slot = 0; slot < SLOT_HEAD; slot++) {
+				ItemStack stack = this.inventory.getItem(slot);
+				if (LivingEntity.canGlideUsing(stack, EquipmentSlot.CHEST)) {
+					this.inventory.setItem(slot, chest);
+					this.inventory.setItem(SLOT_CHEST, stack);
+					this.inventory.setChanged();
+					this.debugTracker.record(this.tickCount, "gear",
+							"elytra swapped in for takeoff");
+					return;
+				}
+			}
+			return;
+		}
+		ItemStack best = ItemStack.EMPTY;
+		int bestSlot = -1;
+		for (int slot = 0; slot < SLOT_HEAD; slot++) {
+			ItemStack stack = this.inventory.getItem(slot);
+			if (GearScoring.fitsSlot(stack, EquipmentSlot.CHEST)
+					&& !LivingEntity.canGlideUsing(stack, EquipmentSlot.CHEST)
+					&& (best.isEmpty()
+							|| GearScoring.armorScore(stack, EquipmentSlot.CHEST)
+									> GearScoring.armorScore(best, EquipmentSlot.CHEST))) {
+				best = stack;
+				bestSlot = slot;
+			}
+		}
+		if (bestSlot >= 0) {
+			this.inventory.setItem(bestSlot, chest);
+			this.inventory.setItem(SLOT_CHEST, best);
+			this.inventory.setChanged();
+			this.debugTracker.record(this.tickCount, "gear",
+					"chestplate restored on landing");
+		}
 	}
 
 	/**

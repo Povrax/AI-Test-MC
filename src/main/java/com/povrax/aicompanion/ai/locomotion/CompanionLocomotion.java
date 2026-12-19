@@ -55,7 +55,14 @@ public final class CompanionLocomotion {
 	 * plus 0.36 blocks/tick of horizontal — so chained hops actually
 	 * cover ground instead of stalling at the sprint ceiling.
 	 */
-	public static final double BHOP_FORWARD_SPEED = 0.36D;
+	/**
+	 * Round-3 spec item 8: deliberate sprint-jump forward speed, raised
+	 * into the 0.36-0.39 band at 0.375 so chained hops cover ground
+	 * without leaving the vanilla sprint envelope.
+	 */
+	public static final double BHOP_FORWARD_SPEED = 0.375D;
+	/** Round-3 spec item 8: chain-bhop forward speed under a 2-block ceiling. */
+	public static final double HEAD_HIT_MAX_SPEED = 0.462D;
 	/**
 	 * Ticks after a deliberate sprint-jump during which
 	 * {@link #clampSprintSpeed} stays out of the way. The launch tick
@@ -799,6 +806,13 @@ public final class CompanionLocomotion {
 		if (Math.abs(shortestAngleDegrees(companion.getYRot(), headingYaw)) >= BHOP_MAX_YAW_DELTA) {
 			return false;
 		}
+		// Round-3 spec item 8: low-ground ban — never hop at a target that
+		// stands 0.40+ blocks higher; the launch would only batter the
+		// underside of their platform.
+		var bhopTarget = companion.getTarget();
+		if (bhopTarget != null && bhopTarget.getY() >= companion.getY() + 0.40D) {
+			return false;
+		}
 		BlockPos feet = companion.blockPosition();
 		BlockPos ahead = feet.offset((int) Math.round(heading.x), 0, (int) Math.round(heading.z));
 		BlockPos landing = feet.offset((int) Math.round(heading.x * 2.0D), 0, (int) Math.round(heading.z * 2.0D));
@@ -807,6 +821,13 @@ public final class CompanionLocomotion {
 		if (!HazardScanner.isPassable(level, feet.above()) || !HazardScanner.isPassable(level, ahead.above())) {
 			return false;
 		}
+		// Round-3 spec item 8: a 2-block ceiling (feet and head passable,
+		// the block above the head solid) turns the hop into a head-hit
+		// chain — the launch then keeps HEAD_HIT_MAX_SPEED so the bounce
+		// still covers ground instead of stalling under the roof.
+		boolean lowCeiling = !HazardScanner.isPassable(level, feet.above(2))
+				&& HazardScanner.isPassable(level, feet)
+				&& HazardScanner.isPassable(level, feet.above());
 		if (!HazardScanner.isPassable(level, landing) || !HazardScanner.isPassable(level, landing.above())) {
 			return false;
 		}
@@ -825,6 +846,9 @@ public final class CompanionLocomotion {
 		// ceiling is suspended for BHOP_GRACE_TICKS so the deliberate
 		// jump is never throttled back down to the walking band.
 		double forward = Math.max(BHOP_FORWARD_SPEED, Math.sqrt(motion.x * motion.x + motion.z * motion.z));
+		if (lowCeiling) {
+			forward = Math.max(forward, HEAD_HIT_MAX_SPEED);
+		}
 		companion.setDeltaMovement(heading.x * forward, power, heading.z * forward);
 		companion.syncMotion();
 		companion.noteBhopLaunch();

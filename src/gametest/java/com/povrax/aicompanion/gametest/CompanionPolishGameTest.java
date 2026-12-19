@@ -107,15 +107,18 @@ public class CompanionPolishGameTest {
 	// Spec item 3: continuous sprint-jump chaining
 	// ------------------------------------------------------------------
 
-	/** 0.42 Y + 0.36 forward, plus the no-ceiling launch constants. */
+	/** 0.42 Y + 0.375 forward (round-3 spec item 8 band), plus the ceiling constants. */
 	@GameTest(maxTicks = 60)
 	public void sprintJumpUsesVanillaShapeAndSkipsTheCeiling(GameTestHelper helper) {
 		helper.assertTrue(CombatTactics.BHOP_DISTANCE == 4.5,
 				Component.literal("the follow bhop threshold must be 4.5 blocks, got "
 						+ CombatTactics.BHOP_DISTANCE));
-		helper.assertTrue(Math.abs(CompanionLocomotion.BHOP_FORWARD_SPEED - 0.36D) < 1.0E-9,
-				Component.literal("the sprint-jump forward speed must be the vanilla 0.36, got "
+		helper.assertTrue(Math.abs(CompanionLocomotion.BHOP_FORWARD_SPEED - 0.375D) < 1.0E-9,
+				Component.literal("the sprint-jump forward speed must sit in the 0.36-0.39 band at 0.375, got "
 						+ CompanionLocomotion.BHOP_FORWARD_SPEED));
+		helper.assertTrue(Math.abs(CompanionLocomotion.HEAD_HIT_MAX_SPEED - 0.462D) < 1.0E-9,
+				Component.literal("the ceiling chain-bhop speed must be 0.462, got "
+						+ CompanionLocomotion.HEAD_HIT_MAX_SPEED));
 
 		// Lay the floor the body and the landing cell stand on first —
 		// without it the spawn point is a hole and the launch never gets
