@@ -10,7 +10,8 @@
       "com.povrax.aicompanion.gametest.CompanionGameTest",
       "com.povrax.aicompanion.gametest.CompanionMechanicsGameTest",
       "com.povrax.aicompanion.gametest.CompanionParkourGameTest",
-      "com.povrax.aicompanion.gametest.CompanionPolishGameTest"
+      "com.povrax.aicompanion.gametest.CompanionPolishGameTest",
+      "com.povrax.aicompanion.gametest.CompanionRound3GameTest"
     ]
   },
   "depends": {
