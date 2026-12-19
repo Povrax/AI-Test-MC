@@ -82,13 +82,16 @@ public class CompanionCombatGoal extends Goal {
 	private static final double[] KITE_ANGLES = {0.0, 45.0, -45.0, 90.0, -90.0};
 	/** Bow-draw awareness radius (spec 3B item 6): archers inside are watched. */
 	private static final double ARCHER_AWARENESS_RANGE = 16.0;
+	/** Round-3 spec item 5: skeleton draw ticks at which the release is imminent. */
+	private static final int ARCHER_DRAW_RELEASE_TICKS = 10;
 	/** Raise the shield this many ticks before an arrow lands (spec 3B item 6). */
 	/**
 	 * Round-2 spec item 6: the shield may only go up when an inbound
 	 * arrow lands within this many ticks — anything further out is a
 	 * waste of the block window and keeps the companion passive.
 	 */
-	private static final int SHIELD_IMPACT_LEAD_TICKS = 4;
+	/** Round-3 spec item 5: raise the shield 6 ticks before impact. */
+	private static final int SHIELD_IMPACT_LEAD_TICKS = 6;
 	/** Rhythmic counter window (spec 4A item 5): shield drops for 15 ticks (14-16) after a block. */
 	public static final int SHIELD_COUNTER_WINDOW_TICKS = 15;
 	/** Raise when a melee enemy can strike within this many ticks (spec 4A item 5): 4. */
@@ -192,7 +195,8 @@ public class CompanionCombatGoal extends Goal {
 	/** Round-2 spec item 5: ticks behind cover before the draw is dropped. */
 	private static final int RANGED_DRAW_COVER_TICKS = 40;
 	/** Round-2 spec item 5: yaw turn ceiling while aiming (deg/tick). */
-	private static final float AIM_MAX_YAW_PER_TICK = 18.0F;
+	/** Round-3 spec item 5: lead-aim yaw cap raised 18 -> 25 degrees. */
+	private static final float AIM_MAX_YAW_PER_TICK = 25.0F;
 	/** Cluster radius for the strike knockback sweep (spec item 9). */
 	public static final double CLUSTER_RADIUS = 2.8;
 	private static final int STRAFE_FLIP_INTERVAL = 40;
@@ -727,13 +731,26 @@ public class CompanionCombatGoal extends Goal {
 				? CombatTactics.Mode.FLEE
 				: CombatTactics.decide(healthRatio, distance, this.attackCooldown <= 0, attackRange);
 
-		// Bow-draw awareness (spec 3B item 6): while a nearby archer
-		// (skeleton / stray / bogged / pillager) actively draws, keep
-		// lateral motion active instead of closing in a straight line.
-		if (mode != CombatTactics.Mode.FLEE && mode != CombatTactics.Mode.ATTACK
-				&& this.nearestDrawingArcher(ARCHER_AWARENESS_RANGE) != null) {
-			mode = CombatTactics.Mode.STRAFE;
-			recordModeThrottled(tracker, tick, "bow draw — strafing laterally");
+		// Round-3 spec item 5: skeleton three-phase response keyed off the
+		// archer's own draw clock. Phase 1 (useTicks < 10): the draw just
+		// started — press the attack with the bhop charge and let the
+		// cover scan duck behind a melee mob as meat-shield. Phase 2
+		// (useTicks >= 10): the release is imminent — break into the
+		// lateral ±35° circle-strafe instead of closing in a straight
+		// line (spec 3B item 6 behaviour, now release-timed).
+		LivingEntity drawingArcher = mode != CombatTactics.Mode.FLEE && mode != CombatTactics.Mode.ATTACK
+				? this.nearestDrawingArcher(ARCHER_AWARENESS_RANGE) : null;
+		if (drawingArcher != null) {
+			int drawTicks = drawingArcher.getTicksUsingItem();
+			if (drawTicks >= ARCHER_DRAW_RELEASE_TICKS) {
+				mode = CombatTactics.Mode.STRAFE;
+				recordModeThrottled(tracker, tick,
+						"bow draw " + drawTicks + "t — circle-strafe ±35°");
+			} else {
+				mode = CombatTactics.Mode.APPROACH;
+				recordModeThrottled(tracker, tick,
+						"bow draw " + drawTicks + "t — bhop close, meat-shield");
+			}
 		}
 
 		// Round-2 spec item 7: FIGHT UNARMED. A meleeRank of 0 no longer
@@ -839,7 +856,7 @@ public class CompanionCombatGoal extends Goal {
 		boolean maceDropStrike = maceInHand
 				&& !this.companion.onGround()
 				&& this.companion.fallDistance > 1.5F
-				&& target.getY() < this.companion.getY();
+				&& target.getY() < this.companion.getY() - 0.5D;
 		// The smash window is always capped at 3.8 blocks (a mace's own
 		// melee band is 2.9, so the cap only ever tightens a lunge).
 		double strikeRange = maceInHand
@@ -847,13 +864,12 @@ public class CompanionCombatGoal extends Goal {
 				: attackRange;
 		double healthRatio = this.companion.getHealth() / this.companion.getMaxHealth();
 		if (reach <= strikeRange && this.companion.getSensing().hasLineOfSight(target)) {
-			// Phase 6 (spec 6 item 6): mace aerial slam. Launch high enough
-			// that the descent crosses the vanilla 1.5-block smash threshold,
-			// and hold the blow until it does — then Mob.doHurtTarget applies
-			// MaceItem.getAttackDamageBonus exactly as vanilla would.
-			if (this.tryMaceSlam(target, tracker, tick)) {
-				return;
-			}
+			// Round-3 spec item 6: no flat-ground super-jump any more. The
+			// drop smash rides a REAL fall — tryMaceSlam only books the
+			// window (airborne, fall > 1.5, target 0.5 below, inside
+			// MACE_DROP_SMASH_RANGE), the blow is held until canSmashAttack
+			// above, and the fall distance resets right after the strike.
+			this.tryMaceSlam(target, tracker, tick);
 			if (this.companion.getMainHandItem().getItem() instanceof MaceItem
 					&& this.companion.getDeltaMovement().y < -0.05D
 					&& !MaceItem.canSmashAttack(this.companion)) {
@@ -933,12 +949,16 @@ public class CompanionCombatGoal extends Goal {
 	}
 
 	/**
-	 * Phase 6 (spec 6 item 6): mace aerial slam. A 0.62 launch clears roughly
-	 * 2.7 blocks, so the descent accumulates {@code fallDistance} well past
-	 * the vanilla {@link MaceItem#canSmashAttack} threshold of 1.5 — at which
-	 * point {@code Mob.doHurtTarget} routes the blow through
-	 * {@code MaceItem.getAttackDamageBonus} and the smash damage lands for
-	 * real. Only fires on the ground, inside melee range, with headroom.
+	 * Round-3 spec item 6: mace drop smash. The flat-ground 0.62D
+	 * super-jump is gone — a smash may only happen when the companion is
+	 * genuinely airborne with more than 1.5 blocks of fall (the vanilla
+	 * {@link MaceItem#canSmashAttack} threshold) and the target sits at
+	 * least 0.5 blocks below, inside {@link #MACE_DROP_SMASH_RANGE}. This
+	 * books the window; the strike itself is held until the fall is real
+	 * and the post-strike path already spends the fall distance so the
+	 * bonus cannot carry over to the next hit.
+	 *
+	 * @return {@code true} while a drop smash is live this tick
 	 */
 	private boolean tryMaceSlam(LivingEntity target, CompanionDebugTracker tracker, int tick) {
 		if (this.maceSlamCooldown > 0) {
@@ -953,32 +973,21 @@ public class CompanionCombatGoal extends Goal {
 		if (this.creeperFuseLive(CREEPER_DEFENCE_RANGE, CREEPER_FUSE_HOT_SWELL)) {
 			return false;
 		}
-		if (!this.companion.onGround() || MaceItem.canSmashAttack(this.companion)) {
+		// Round-3 spec item 6: no launch — only a REAL fall smashes.
+		if (this.companion.onGround() || this.companion.fallDistance <= 1.50F) {
+			return false;
+		}
+		if (target.getY() >= this.companion.getY() - 0.5D) {
 			return false;
 		}
 		double distance = this.companion.distanceTo(target);
-		if (distance > 4.0 || distance < 1.0) {
+		if (distance > MACE_DROP_SMASH_RANGE) {
 			return false;
 		}
-		// Headroom: the arc needs the two blocks above the launch point.
-		Level level = this.companion.level();
-		BlockPos feet = this.companion.blockPosition();
-		if (!HazardScanner.isPassable(level, feet.above())
-				|| !HazardScanner.isPassable(level, feet.above(2))) {
-			return false;
-		}
-		Vec3 toward = target.position().subtract(this.companion.position());
-		double horizontal = Math.hypot(toward.x, toward.z);
-		double speed = horizontal > 0.15D ? Math.min(0.30D, 0.6D / horizontal) : 0.0D;
-		Vec3 motion = this.companion.getDeltaMovement();
-		this.companion.setDeltaMovement(
-				horizontal > 0.15D ? toward.x / horizontal * speed : motion.x,
-				0.62D,
-				horizontal > 0.15D ? toward.z / horizontal * speed : motion.z);
-		this.companion.syncMotion();
 		this.maceSlamCooldown = MACE_SLAM_COOLDOWN;
 		tracker.record(tick, "mace",
-				"aerial slam launch — smash threshold 1.5 blocks");
+				"drop smash window — fall " + (Math.round(this.companion.fallDistance * 10.0) / 10.0)
+						+ " blocks at " + (Math.round(distance * 10.0) / 10.0) + " range");
 		return true;
 	}
 
@@ -1034,6 +1043,13 @@ public class CompanionCombatGoal extends Goal {
 				? AbstractArrow.Pickup.DISALLOWED
 				: AbstractArrow.Pickup.ALLOWED;
 		level.addFreshEntity(trident);
+		// Round-3 spec item 6: a throw without Loyalty really consumes the
+		// trident — shrink the held stack and flag the inventory dirty so
+		// the hand empties instead of keeping a ghost weapon.
+		if (loyalty == 0) {
+			held.shrink(1);
+			this.companion.getInventory().setChanged();
+		}
 		level.playSound(null, eye.x, eye.y, eye.z,
 				SoundEvents.TRIDENT_THROW.value(), SoundSource.PLAYERS, 1.0F, 1.0F);
 		this.tridentThrowCooldown = TRIDENT_THROW_COOLDOWN;
@@ -1623,9 +1639,20 @@ public class CompanionCombatGoal extends Goal {
 		Vec3 forward = new Vec3(velocity.x / horizontal, 0.0, velocity.z / horizontal);
 		Vec3 left = new Vec3(-forward.z, 0.0, forward.x).scale(CombatTactics.DODGE_SPEED);
 		Vec3 right = new Vec3(forward.z, 0.0, -forward.x).scale(CombatTactics.DODGE_SPEED);
+		// Round-3 spec item 5: project the arrow's velocity ray and reject
+		// any perpendicular that shortens the distance to that trajectory
+		// — a dodge may never step INTO the arrow's lead line of travel.
+		Vec3 rayOrigin = nearest.position();
+		Vec3 rayDirection = velocity.normalize();
+		double rayBefore = distanceToArrowRay(this.companion.position(), rayOrigin, rayDirection);
 		Vec3 best = null;
 		double bestScore = Double.MAX_VALUE;
 		for (Vec3 dodge : new Vec3[] {left, right}) {
+			double rayAfter = distanceToArrowRay(
+					this.companion.position().add(dodge.scale(6.0D)), rayOrigin, rayDirection);
+			if (rayAfter < rayBefore - 1.0E-3D) {
+				continue;
+			}
 			if (!isSafeDodgeLanding(level, this.companion.position(), dodge)) {
 				continue;
 			}
@@ -1662,6 +1689,19 @@ public class CompanionCombatGoal extends Goal {
 				&& HazardScanner.isPassable(level, feet.above())
 				&& !HazardScanner.isBufferedHazardBlock(level.getBlockState(feet))
 				&& !HazardScanner.isVoidBelow(level, feet, 3);
+	}
+
+	/**
+	 * Round-3 spec item 5: distance from {@code point} to the arrow's
+	 * forward velocity ray (the projected trajectory), clamped so the
+	 * segment starts at the arrow itself.
+	 */
+	private static double distanceToArrowRay(Vec3 point, Vec3 origin, Vec3 direction) {
+		double along = point.subtract(origin).dot(direction);
+		if (along < 0.0D) {
+			along = 0.0D;
+		}
+		return point.distanceTo(origin.add(direction.scale(along)));
 	}
 
 	/** Landing feet block for a dodge candidate: 1.5 blocks along the dodge. */
@@ -1890,9 +1930,19 @@ public class CompanionCombatGoal extends Goal {
 		AbstractArrow arrow = this.nearestIncomingArrow();
 		double impact = arrow == null ? Double.MAX_VALUE : this.arrowImpactTicks(arrow);
 		if (this.lastArrowImpact <= 1.0 && impact > 1.0) {
-			this.arrowHoldUntil = tick + ARROW_HOLD_TICKS;
-			tracker.record(tick, "shield",
-					"arrow passed — shield held (" + ARROW_HOLD_TICKS + " ticks)");
+			if (this.companion.isBlocking()) {
+				// Round-3 spec item 5: the shield DEFLECTED the shot — drop
+				// it immediately and rush the archer through the counter
+				// window instead of hiding behind the shield.
+				this.shieldCooldownTicks = SHIELD_COUNTER_WINDOW_TICKS;
+				this.arrowHoldUntil = -1000;
+				tracker.record(tick, "shield",
+						"arrow deflected — shield down, rushing");
+			} else {
+				this.arrowHoldUntil = tick + ARROW_HOLD_TICKS;
+				tracker.record(tick, "shield",
+						"arrow passed — shield held (" + ARROW_HOLD_TICKS + " ticks)");
+			}
 		}
 		this.lastArrowImpact = impact;
 
@@ -1926,7 +1976,10 @@ public class CompanionCombatGoal extends Goal {
 
 		// Raise conditions (spec 3B item 6 + 5A item 2), synchronized with
 		// the enemy's attack cycle (spec 4A item 5).
-		if (arrow != null && impact <= SHIELD_IMPACT_LEAD_TICKS) {
+		// Round-3 spec item 5: a piercing arrow passes straight through
+		// the shield — never raise for it, the matrix dodge handles it.
+		if (arrow != null && impact <= SHIELD_IMPACT_LEAD_TICKS
+				&& arrow.getPierceLevel() <= 0) {
 			// Face the incoming arrow (atan2 yaw) so the vanilla 180°
 			// blocking hemisphere covers the shot (spec 5A item 2).
 			this.faceToward(arrow.getX(), arrow.getZ());
@@ -2298,7 +2351,8 @@ public class CompanionCombatGoal extends Goal {
 	private boolean faceMultiThreat() {
 		List<Vec3> threats = new ArrayList<>();
 		AbstractArrow arrow = this.nearestIncomingArrow();
-		if (arrow != null && this.arrowImpactTicks(arrow) <= SHIELD_IMPACT_LEAD_TICKS) {
+		if (arrow != null && this.arrowImpactTicks(arrow) <= SHIELD_IMPACT_LEAD_TICKS
+				&& arrow.getPierceLevel() <= 0) {
 			threats.add(arrow.position());
 		}
 		AABB blastBox = this.companion.getBoundingBox().inflate(BLAST_SHIELD_RANGE);

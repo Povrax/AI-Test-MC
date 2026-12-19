@@ -138,15 +138,24 @@ public final class CombatTactics {
 
 	/** Once-per-engagement aggressive bhop charge roll (spec 5B item 8): 35%. */
 	/**
-	 * Ballistic lead prediction (spec 5B item 7): flies for {@code distance / 3.0}
-	 * ticks, compensating the target's per-tick velocity plus the vanilla
-	 * gravity arc ({@code +0.05 * t^2} blocks of extra aim height).
+	 * Ballistic lead prediction (round-3 spec item 5): a three-pass
+	 * iterative flight-time solve. Each pass re-measures the distance
+	 * from the eye to the point the target will occupy at the previous
+	 * estimate's flight time, so a fast or vertically moving target
+	 * converges instead of being aimed at with a stale {@code t}.
+	 * Gravity is the vanilla {@code +0.05 * t^2} blocks of extra aim
+	 * height the arrow drops along the way.
 	 */
 	public static Vec3 predictAimPoint(Vec3 eye, Vec3 targetPos, Vec3 targetVelocityPerTick, double distance) {
+		Vec3 aim = targetPos;
 		double tFlight = distance / (double) ARROW_BASE_SPEED;
-		return targetPos
-				.add(targetVelocityPerTick.scale(tFlight))
-				.add(0.0D, 0.05D * tFlight * tFlight, 0.0D);
+		for (int pass = 0; pass < 3; pass++) {
+			tFlight = eye.distanceTo(aim) / (double) ARROW_BASE_SPEED;
+			aim = targetPos
+					.add(targetVelocityPerTick.scale(tFlight))
+					.add(0.0D, 0.05D * tFlight * tFlight, 0.0D);
+		}
+		return aim;
 	}
 
 	/**
