@@ -844,6 +844,11 @@ public class CompanionPolishGameTest {
 	@GameTest(maxTicks = 90)
 	public void drinkingPotionReturnsGlassBottle(GameTestHelper helper) {
 		CompanionEntity companion = helper.spawn(ModEntities.COMPANION, SPAWN_POS);
+		// Neighbour-proofing: the suite shares one level, so a monster from a
+		// nearby structure can be picked up as a target — and the combat goal
+		// cancels any item use the moment it engages. The drink must run
+		// uninterrupted, so hold this companion in PASSIVE while it consumes.
+		companion.setCombatMode(CompanionEntity.COMBAT_MODE_PASSIVE);
 		ItemStack potion = new ItemStack(Items.POTION);
 		potion.set(DataComponents.POTION_CONTENTS, new PotionContents(Potions.STRENGTH));
 		companion.getInventory().setItem(0, potion);
