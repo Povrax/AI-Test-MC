@@ -67,7 +67,7 @@ import net.minecraft.world.phys.Vec3;
  */
 public class CompanionShieldController {
 	/** Owning goal: supplies the companion, tracker and shared helpers. */
-	private final CompanionCombatGoal host;
+	final CompanionCombatGoal host;
 
 	CompanionShieldController(CompanionCombatGoal host) {
 		this.host = host;
@@ -75,28 +75,28 @@ public class CompanionShieldController {
 
 	// --- state fields extracted from CompanionCombatGoal ---
 	/** Latched while a creeper fuse inside the defence range is still live. */
-	private boolean creeperDefenceHold = false;
+	boolean creeperDefenceHold = false;
 
 	/** Round-3 spec item 7: a backpack axe swapped into the main hand for one shield-stun tick. */
-	private boolean axeStunSwap = false;
+	boolean axeStunSwap = false;
 
-	private int axeStunSwapSlot = -1;
+	int axeStunSwapSlot = -1;
 
 	/** Ticks left in the post-block shield counter window (spec 4A item 5). */
-	private int shieldCooldownTicks = 0;
+	int shieldCooldownTicks = 0;
 
 	/** Ticks until the current target's next melee strike (spec 4A item 5). */
-	private int enemyStrikeTimer = 0;
+	int enemyStrikeTimer = 0;
 
 	/** Previous hurtTime, used to spot fresh blows (spec 4A item 5). */
-	private int lastHurtTime = 0;
+	int lastHurtTime = 0;
 	/** Whether the previous tick shielded against a creeper blast (spec 4A item 5). */
-	private boolean lastBlastShielding = false;
+	boolean lastBlastShielding = false;
 	/** Previous arrow impact estimate, used to spot a deflection (spec 4A item 5). */
-	private double lastArrowImpact = Double.MAX_VALUE;
+	double lastArrowImpact = Double.MAX_VALUE;
 
 	/** Tick until which the shield holds after an arrow passes (spec 5A item 2). */
-	private int arrowHoldUntil = -1000;
+	int arrowHoldUntil = -1000;
 
 	// --- methods extracted from CompanionCombatGoal ---
 	/**
@@ -105,7 +105,7 @@ public class CompanionShieldController {
 	 * (or is already ignited). {@code minSwell == 0.0F} asks the stricter
 	 * "every fuse fully out" question used to release the shield hold.
 	 */
-	private boolean creeperFuseLive(double radius, float minSwell) {
+	boolean creeperFuseLive(double radius, float minSwell) {
 		AABB box = host.companion.getBoundingBox().inflate(radius);
 		double maxDistSqr = radius * radius;
 		for (Creeper creeper : host.companion.level().getEntitiesOfClass(Creeper.class, box,
@@ -123,7 +123,7 @@ public class CompanionShieldController {
 	 * averaged bisector yaw when several are inside the defence range,
 	 * otherwise the hottest single fuse.
 	 */
-	private void faceArmedCreeper() {
+	void faceArmedCreeper() {
 		AABB box = host.companion.getBoundingBox().inflate(CompanionCombatGoal.CREEPER_DEFENCE_RANGE);
 		double maxDistSqr = CompanionCombatGoal.CREEPER_DEFENCE_RANGE * CompanionCombatGoal.CREEPER_DEFENCE_RANGE;
 		List<Vec3> threats = new ArrayList<>();
@@ -159,7 +159,7 @@ public class CompanionShieldController {
 	 * clear, and for a melee strike incoming inside 2.4 blocks — then
 	 * lowers it so the companion can counter-attack.
 	 */
-	private void updateShield() {
+	void updateShield() {
 		// Consumations and ranged draws own both hands (spec 5B items 7 + 9
 		// + Phase 6 spec 6 item 3): never interrupt a 32-tick eat, a
 		// 20-tick bow draw or a crossbow charge.
@@ -357,7 +357,7 @@ public class CompanionShieldController {
 	 * Round-2 spec item 6: nearest Enderman inside {@code radius}, whether
 	 * it is currently hunting us or not — neutral endermen still swing.
 	 */
-	private @Nullable Enderman nearestEndermanWithin(double radius) {
+	@Nullable Enderman nearestEndermanWithin(double radius) {
 		AABB box = host.companion.getBoundingBox().inflate(radius);
 		Enderman nearest = null;
 		double nearestDistance = radius * radius;
@@ -376,7 +376,7 @@ public class CompanionShieldController {
 	 * The creeper-blast raise condition (spec 3B item 6 + 4A item 5): a
 	 * hot fuse inside blast range that the companion cannot out-run.
 	 */
-	private boolean blastShieldWants() {
+	boolean blastShieldWants() {
 		Creeper creeper = host.nearestCreeper(CompanionCombatGoal.BLAST_SHIELD_RANGE);
 		if (creeper == null) {
 			return false;
@@ -405,7 +405,7 @@ public class CompanionShieldController {
 	}
 
 	/** Hand holding a usable shield, or null (spec 3B item 6: OFFHAND or MAINHAND). */
-	private @Nullable InteractionHand shieldHand() {
+	@Nullable InteractionHand shieldHand() {
 		if (host.companion.getItemInHand(InteractionHand.OFF_HAND).getItem() instanceof ShieldItem) {
 			return InteractionHand.OFF_HAND;
 		}
@@ -415,7 +415,7 @@ public class CompanionShieldController {
 		return null;
 	}
 
-	private void raiseShield(InteractionHand hand, CompanionDebugTracker tracker, int tick, String reason) {
+	void raiseShield(InteractionHand hand, CompanionDebugTracker tracker, int tick, String reason) {
 		if (!host.companion.isUsingItem()) {
 			host.companion.startUsingItem(hand);
 			tracker.record(tick, "shield", reason);
@@ -423,7 +423,7 @@ public class CompanionShieldController {
 	}
 
 	/** Round-3 spec item 7: nearest live axe-wielder inside {@code range}. */
-	private @Nullable LivingEntity nearestAxeWielder(double range) {
+	@Nullable LivingEntity nearestAxeWielder(double range) {
 		AABB box = host.companion.getBoundingBox().inflate(range);
 		for (Monster monster : host.companion.level().getEntitiesOfClass(
 				Monster.class, box,
@@ -442,7 +442,7 @@ public class CompanionShieldController {
 	 * strike — the blow strips the shield (vanilla's 100-tick stun) — and
 	 * the original weapon returns on the very next tick.
 	 */
-	private void beginAxeShieldStun(LivingEntity target, CompanionDebugTracker tracker, int tick) {
+	void beginAxeShieldStun(LivingEntity target, CompanionDebugTracker tracker, int tick) {
 		if (this.axeStunSwap || !target.isBlocking()) {
 			return;
 		}
@@ -469,7 +469,7 @@ public class CompanionShieldController {
 	}
 
 	/** Round-3 spec item 7: returns the displaced weapon after the stun tick. */
-	private void finishAxeShieldStun() {
+	void finishAxeShieldStun() {
 		if (!this.axeStunSwap) {
 			return;
 		}
@@ -493,7 +493,7 @@ public class CompanionShieldController {
 	 * lead window); with 2+ inside the current forward 180&deg; arc the
 	 * companion faces the averaged bisector and returns true.
 	 */
-	private boolean faceMultiThreat() {
+	boolean faceMultiThreat() {
 		List<Vec3> threats = new ArrayList<>();
 		AbstractArrow arrow = host.ranged.nearestIncomingArrow();
 		if (arrow != null && host.ranged.arrowImpactTicks(arrow) <= CompanionCombatGoal.SHIELD_IMPACT_LEAD_TICKS

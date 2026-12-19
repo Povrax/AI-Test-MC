@@ -67,7 +67,7 @@ import net.minecraft.world.phys.Vec3;
  */
 public class CompanionRangedCombat {
 	/** Owning goal: supplies the companion, tracker and shared helpers. */
-	private final CompanionCombatGoal host;
+	final CompanionCombatGoal host;
 
 	CompanionRangedCombat(CompanionCombatGoal host) {
 		this.host = host;
@@ -75,21 +75,21 @@ public class CompanionRangedCombat {
 
 	// --- state fields extracted from CompanionCombatGoal ---
 	/** Round-2 spec item 5: consecutive ticks the current draw lost LOS. */
-	private int drawCoverTicks = 0;
+	int drawCoverTicks = 0;
 
-	private int dodgeCooldown = 0;
+	int dodgeCooldown = 0;
 
 	/** Bow draw start tick, -1 when not drawing (spec 5B item 7). */
-	private int bowDrawStartTick = -1;
+	int bowDrawStartTick = -1;
 
 	/** Ticks spent sliding for a clear line of fire (spec 6 item 3). */
-	private int lineOfFireBlockedTicks = 0;
+	int lineOfFireBlockedTicks = 0;
 
 	/** Which side of the target the reposition slide hugs (spec 6 item 3). */
-	private int lineOfFireSide = 1;
+	int lineOfFireSide = 1;
 
 	/** Ticks until the next trident ranged finisher may be thrown. */
-	private int tridentThrowCooldown = 0;
+	int tridentThrowCooldown = 0;
 
 	// --- methods extracted from CompanionCombatGoal ---
 	/**
@@ -99,7 +99,7 @@ public class CompanionRangedCombat {
 	 * the companion keeps its weapon equipped because vanilla's loyalty
 	 * return only ever targets a {@code Player} owner.
 	 */
-	private boolean tryTridentThrow(LivingEntity target, double distance,
+	boolean tryTridentThrow(LivingEntity target, double distance,
 			CompanionDebugTracker tracker, int tick) {
 		if (this.tridentThrowCooldown > 0 || distance < CompanionCombatGoal.TRIDENT_THROW_MIN
 				|| distance > CompanionCombatGoal.TRIDENT_THROW_MAX) {
@@ -165,7 +165,7 @@ public class CompanionRangedCombat {
 	 * fireball with the same lateral matrix treatment arrows get — pick the
 	 * safe side perpendicular to the incoming vector and hop into it.
 	 */
-	private boolean tryDodgeFireball(CompanionDebugTracker tracker, int tick) {
+	boolean tryDodgeFireball(CompanionDebugTracker tracker, int tick) {
 		AABB scan = host.companion.getBoundingBox().inflate(CompanionCombatGoal.FIREBALL_DODGE_RANGE);
 		List<Fireball> incoming = host.companion.level().getEntitiesOfClass(
 				Fireball.class, scan,
@@ -229,7 +229,7 @@ public class CompanionRangedCombat {
 		return true;
 	}
 
-	private boolean tryDodgeArrow(CompanionDebugTracker tracker, int tick) {
+	boolean tryDodgeArrow(CompanionDebugTracker tracker, int tick) {
 		if (this.dodgeCooldown > 0) {
 			return false;
 		}
@@ -305,7 +305,7 @@ public class CompanionRangedCombat {
 	 * forward velocity ray (the projected trajectory), clamped so the
 	 * segment starts at the arrow itself.
 	 */
-	private static double distanceToArrowRay(Vec3 point, Vec3 origin, Vec3 direction) {
+	static double distanceToArrowRay(Vec3 point, Vec3 origin, Vec3 direction) {
 		double along = point.subtract(origin).dot(direction);
 		if (along < 0.0D) {
 			along = 0.0D;
@@ -314,7 +314,7 @@ public class CompanionRangedCombat {
 	}
 
 	/** Landing feet block for a dodge candidate: 1.5 blocks along the dodge. */
-	private static BlockPos dodgeFeet(Vec3 from, Vec3 dodgeDir) {
+	static BlockPos dodgeFeet(Vec3 from, Vec3 dodgeDir) {
 		Vec3 landing = from.add(dodgeDir.x * 1.5, 0.0, dodgeDir.z * 1.5);
 		return BlockPos.containing(landing.x, from.y, landing.z);
 	}
@@ -324,7 +324,7 @@ public class CompanionRangedCombat {
 	 * body box inflated by 0.6 — shared by the matrix dodge and the shield
 	 * timing pass (spec 3B item 6).
 	 */
-	private @Nullable AbstractArrow nearestIncomingArrow() {
+	@Nullable AbstractArrow nearestIncomingArrow() {
 		Level level = host.companion.level();
 		AABB scan = host.companion.getBoundingBox().inflate(10.0);
 		AABB dangerZone = host.companion.getBoundingBox().inflate(0.6);
@@ -356,7 +356,7 @@ public class CompanionRangedCombat {
 	 * {@link #nearestIncomingArrow()} so only shots actually aimed at the
 	 * companion count.
 	 */
-	private @Nullable AbstractArrow nearestIncomingArrowWithin(double maxImpactTicks) {
+	@Nullable AbstractArrow nearestIncomingArrowWithin(double maxImpactTicks) {
 		Level level = host.companion.level();
 		AABB scan = host.companion.getBoundingBox().inflate(10.0);
 		AABB dangerZone = host.companion.getBoundingBox().inflate(0.6);
@@ -382,7 +382,7 @@ public class CompanionRangedCombat {
 	}
 
 	/** Ticks until an arrow at its current speed reaches the companion. */
-	private double arrowImpactTicks(AbstractArrow arrow) {
+	double arrowImpactTicks(AbstractArrow arrow) {
 		double speed = arrow.getDeltaMovement().length();
 		if (speed < 1.0E-4) {
 			return Double.MAX_VALUE;
@@ -403,7 +403,7 @@ public class CompanionRangedCombat {
 	 * slides sideways for a clear shot and finally swaps to melee
 	 * instead of shooting into a wall.
 	 */
-	private boolean tickRanged(LivingEntity target, double distance, double healthRatio,
+	boolean tickRanged(LivingEntity target, double distance, double healthRatio,
 			CompanionDebugTracker tracker, int tick) {
 		if (healthRatio <= CombatTactics.FLEE_HEALTH_RATIO) {
 			return false;
@@ -518,7 +518,7 @@ public class CompanionRangedCombat {
 	 * (Quick Charge shortens it). Only a fully charged crossbow fires,
 	 * through the vanilla {@code performShooting} pipeline.
 	 */
-	private void tickCrossbow(CrossbowItem crossbow, LivingEntity target,
+	void tickCrossbow(CrossbowItem crossbow, LivingEntity target,
 			CompanionDebugTracker tracker, int tick) {
 		ItemStack held = host.companion.getMainHandItem();
 		if (CrossbowItem.isCharged(held)) {
@@ -575,7 +575,7 @@ public class CompanionRangedCombat {
 	 * backpack for the crossbow charge (the equipment sync treats the
 	 * inventory as the source of truth, so shrinking there is enough).
 	 */
-	private ItemStack consumeCrossbowArrow() {
+	ItemStack consumeCrossbowArrow() {
 		for (int slot = 0; slot < CompanionEntity.INVENTORY_SIZE; slot++) {
 			ItemStack stack = host.companion.getInventory().getItem(slot);
 			if (stack.getItem() instanceof ArrowItem) {
@@ -589,7 +589,7 @@ public class CompanionRangedCombat {
 	}
 
 	/** True for a bow or a crossbow (spec 6 item 3). */
-	private boolean isRangedWeapon(ItemStack stack) {
+	boolean isRangedWeapon(ItemStack stack) {
 		return stack.getItem() instanceof BowItem || stack.getItem() instanceof CrossbowItem;
 	}
 
@@ -599,7 +599,7 @@ public class CompanionRangedCombat {
 	 * Returns true when at least one of those points is free of blocks —
 	 * that is the shot worth taking.
 	 */
-	private boolean hasLineOfFire(LivingEntity target) {
+	boolean hasLineOfFire(LivingEntity target) {
 		Vec3 eye = host.companion.getEyePosition();
 		Level level = host.companion.level();
 		for (Vec3 point : lineOfFirePoints(eye, target.getX(), target.getY(),
@@ -647,7 +647,7 @@ public class CompanionRangedCombat {
 	 * find a gap, then give up and equip melee — never fire into the
 	 * wall.
 	 */
-	private boolean tickRepositionForLineOfFire(LivingEntity target,
+	boolean tickRepositionForLineOfFire(LivingEntity target,
 			CompanionDebugTracker tracker, int tick) {
 		this.lineOfFireBlockedTicks++;
 		tracker.setPhase("combat/reevaluate", target.getX(), target.getY(), target.getZ());
@@ -688,7 +688,7 @@ public class CompanionRangedCombat {
 	 * main hand when arrows are available; without arrows the ranged
 	 * weapon is parked and melee takes over.
 	 */
-	private boolean ensureRangedEquipped(CompanionDebugTracker tracker, int tick) {
+	boolean ensureRangedEquipped(CompanionDebugTracker tracker, int tick) {
 		ItemStack main = host.companion.getMainHandItem();
 		if (this.isRangedWeapon(main)) {
 			if (this.hasArrows()) {
@@ -729,7 +729,7 @@ public class CompanionRangedCombat {
 	}
 
 	/** True when any ArrowItem sits in the inventory (any slot). */
-	private boolean hasArrows() {
+	boolean hasArrows() {
 		SimpleContainer inventory = host.companion.getInventory();
 		for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
 			if (inventory.getItem(slot).getItem() instanceof ArrowItem) {
@@ -744,7 +744,7 @@ public class CompanionRangedCombat {
 	 * (velocity 3.0) with moving-target lead and the vanilla gravity arc
 	 * compensation ({@code +0.05 * t^2}).
 	 */
-	private void fireArrowAt(LivingEntity target, CompanionDebugTracker tracker, int tick) {
+	void fireArrowAt(LivingEntity target, CompanionDebugTracker tracker, int tick) {
 		SimpleContainer inventory = host.companion.getInventory();
 		int arrowSlot = -1;
 		for (int slot = 0; slot < inventory.getContainerSize(); slot++) {
@@ -790,7 +790,7 @@ public class CompanionRangedCombat {
 	 * {@value #ARCHER_AWARENESS_RANGE} blocks (spec 3B item 6): skeletons,
 	 * strays, boggeds and pillagers mid-draw keep the companion strafing.
 	 */
-	private @Nullable LivingEntity nearestDrawingArcher(double radius) {
+	@Nullable LivingEntity nearestDrawingArcher(double radius) {
 		AABB box = host.companion.getBoundingBox().inflate(radius);
 		LivingEntity nearest = null;
 		double nearestDistance = radius * radius;
