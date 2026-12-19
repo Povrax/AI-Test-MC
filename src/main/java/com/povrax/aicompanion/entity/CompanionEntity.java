@@ -10,10 +10,12 @@ import com.povrax.aicompanion.ai.combat.CompanionCombatGoal;
 import com.povrax.aicompanion.ai.cookie.CookieFetchGoal;
 import com.povrax.aicompanion.ai.cookie.TestCookie;
 import com.povrax.aicompanion.ai.debug.CompanionDebugTracker;
+import com.povrax.aicompanion.ai.equipment.CompanionEquipmentManager;
 import com.povrax.aicompanion.ai.equipment.GearScoring;
 import com.povrax.aicompanion.ai.follow.CompanionFollowGoal;
 import com.povrax.aicompanion.ai.follow.CompanionTemptGoal;
 import com.povrax.aicompanion.ai.follow.StanceStrollGoal;
+import com.povrax.aicompanion.ai.locomotion.CompanionElytraController;
 import com.povrax.aicompanion.ai.locomotion.CompanionLocomotion;
 import com.povrax.aicompanion.ai.locomotion.HazardScanner;
 import com.povrax.aicompanion.ai.locomotion.ParkourRoute;
@@ -433,6 +435,20 @@ public class CompanionEntity extends TamableAnimal implements ExtendedMenuProvid
 	}
 
 	/** Best-gear auto-equip toggle (spec 6 item 2). */
+	/**
+	 * Cross-package bridge for {@link CompanionElytraController}: the inherited
+	 * {@code Entity.setSharedFlag} / {@code Entity.setRot} are protected, so the
+	 * controller routes its flag and rotation writes through here. The bodies are
+	 * the plain inherited calls - behaviour is unchanged.
+	 */
+	public void applySharedFlag(int flag, boolean value) {
+		setSharedFlag(flag, value);
+	}
+
+	public void applyRot(float yaw, float pitch) {
+		setRot(yaw, pitch);
+	}
+
 	public boolean isAutoEquipEnabled() {
 		return this.entityData.get(DATA_AUTO_EQUIP);
 	}

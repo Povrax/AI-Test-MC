@@ -163,7 +163,7 @@ public class CompanionElytraController {
 				return;
 			}
 			this.elytraTrail.clear();
-			host.setSharedFlag(7, true); // Entity.FLAG_FALL_FLYING
+			host.applySharedFlag(7, true); // Entity.FLAG_FALL_FLYING
 			this.elytraRocketCooldown = 20;
 			host.debugTracker.record(host.tickCount, "elytra",
 					"elytra deployed — following the owner in the air");
@@ -275,7 +275,7 @@ public class CompanionElytraController {
 				CompanionEntity.ELYTRA_MAX_YAW_PER_TICK);
 		float pitch = host.getXRot() + (targetPitch - host.getXRot()) * 0.25F;
 		pitch = Math.max(-CompanionEntity.ELYTRA_MAX_PITCH, Math.min(CompanionEntity.ELYTRA_MAX_PITCH, pitch));
-		host.setRot(yaw, pitch);
+		host.applyRot(yaw, pitch);
 	}
 
 	/** Shortest-path interpolation hard-capped at {@code maxStep} degrees. */
@@ -314,16 +314,16 @@ public class CompanionElytraController {
 		// flare pitch of -25° and burn a rocket to shed the impact.
 		Vec3 to = from.add(look.scale(CompanionEntity.ELYTRA_LOOKAHEAD_BLOCKS));
 		ClipContext forward = new ClipContext(from, to,
-				ClipContext.Block.COLLIDER, ClipContext.Fluid.ANY, this);
+				ClipContext.Block.COLLIDER, ClipContext.Fluid.ANY, host);
 		ClipContext downward = new ClipContext(from,
 				from.subtract(0.0D, CompanionEntity.ELYTRA_LOOKAHEAD_BLOCKS, 0.0D),
-				ClipContext.Block.COLLIDER, ClipContext.Fluid.ANY, this);
+				ClipContext.Block.COLLIDER, ClipContext.Fluid.ANY, host);
 		boolean groundAhead = host.level().clip(forward).getType() != HitResult.Type.MISS;
 		boolean groundBelow = host.level().clip(downward).getType() != HitResult.Type.MISS;
 		if (!groundAhead && !groundBelow) {
 			return;
 		}
-		host.setRot(host.getYRot(), CompanionEntity.ELYTRA_FLARE_PITCH);
+		host.applyRot(host.getYRot(), CompanionEntity.ELYTRA_FLARE_PITCH);
 		this.boostWithFirework("flare before touchdown");
 	}
 
@@ -346,7 +346,7 @@ public class CompanionElytraController {
 		}
 		ItemStack rocketStack = inventory.getItem(rocketSlot);
 		FireworkRocketEntity rocket = new FireworkRocketEntity(
-				host.level(), rocketStack.copyWithCount(1), this);
+				host.level(), rocketStack.copyWithCount(1), host);
 		rocket.setPos(host.getX(), host.getY(), host.getZ());
 		host.level().addFreshEntity(rocket);
 		rocketStack.shrink(1);
